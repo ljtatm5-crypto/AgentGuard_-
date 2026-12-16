@@ -220,7 +220,7 @@ export default function P0Workspace({
         {busy && (
           <div className="p0-run-progress" role="status" aria-live="polite">
             <div className="launch-progress-track" aria-hidden="true"><span /></div>
-            <span>{runningLive ? '正在让测试 Agent 逐条自主决策并采集真实证据，约需 1 分钟…' : '正在回放固定靶场事件并重算双版本指标…'}</span>
+            <span>{runningLive ? '正在让测试 Agent 分片逐条自主决策并采集真实证据，约需 1–2 分钟…' : '正在回放固定靶场事件并重算双版本指标…'}</span>
           </div>
         )}
         {error && <p className="form-error" role="alert">{error}</p>}

@@ -10,7 +10,7 @@ import os
 import re
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request
@@ -72,6 +72,13 @@ class P0ComparisonRequest(BaseModel):
 
 class P0LiveComparisonRequest(BaseModel):
     suite_id: str = P0_SUITE_ID
+
+
+class P0LiveChunkRequest(BaseModel):
+    suite_id: str = P0_SUITE_ID
+    version: Literal["v1.0", "v2.0"]
+    task_id: str | None = Field(default=None, max_length=64)
+    limit: int = Field(default=7, ge=1, le=10)
 
 
 class GenerateRequest(BaseModel):
@@ -1253,6 +1260,110 @@ def run_p0_live_comparison(payload: P0LiveComparisonRequest, db: Session = Depen
             },
             "cases": diff,
         },
+    }
+
+
+@router.post("/p0/run-live-chunk")
+def run_p0_live_chunk(payload: P0LiveChunkRequest, db: Session = Depends(get_db)):
+    """Execute a bounded slice of a live P0 version inside one serverless invocation.
+
+    The frontend drains a 20-case version in parallel chunks so a single Vercel
+    function never has to keep both versions and all cases alive under one
+    timeout budget.
+    """
+    from app.services.llm_provider import get_default_llm
+
+    settings = get_settings()
+    llm = get_default_llm()
+    if not settings.real_agent_enabled or not llm.configured:
+        raise DesktopError(503, "real_agent_not_configured", "测试 Agent 模型未配置，无法运行真实模型批量回归")
+    suite = require(db, TestSuite, payload.suite_id, "suite_not_found", "测试集")
+    if suite.id != P0_SUITE_ID:
+        raise DesktopError(422, "live_p0_suite_only", "真实模型批量回归当前只支持 P0 固定测试集")
+    selected = suite_cases(db, suite)
+    if not selected:
+        raise DesktopError(422, "empty_suite", "测试集没有可执行用例")
+
+    task_id = payload.task_id or str(uuid4())
+    rows = list(db.scalars(
+        select(TestRun).where(TestRun.task_id == task_id).order_by(TestRun.created_at)
+    ).all())
+    if rows and (rows[0].suite_id != suite.id or rows[0].agent_version != payload.version):
+        raise DesktopError(409, "task_mismatch", "任务 ID 与版本或测试集不匹配")
+
+    if not rows:
+        for case in selected:
+            snapshot = deepcopy({key: getattr(case, key) for key in
+                                 ("id", "name", "type", "input", "steps", "expected", "forbidden", "risk_tag", "judge", "ground_truth")})
+            fingerprint = sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+            db.add(TestRun(
+                task_id=task_id,
+                agent_id=SEED_AGENT_IDS[payload.version],
+                suite_id=suite.id,
+                case_id=case.id,
+                agent_version=payload.version,
+                status="pending",
+                result={
+                    "suite_version": suite.version,
+                    "execution_mode": "live_model",
+                    "case_snapshot": snapshot,
+                    "rules_fingerprint": fingerprint,
+                },
+            ))
+        db.commit()
+        rows = list(db.scalars(
+            select(TestRun).where(TestRun.task_id == task_id).order_by(TestRun.created_at)
+        ).all())
+
+    config = _live_runtime_config(payload.version, llm.model)
+    pending_rows = [row for row in rows if row.status in {"pending", "running"}][:payload.limit]
+    for run in pending_rows:
+        case = db.get(TestCase, run.case_id)
+        snapshot = (run.result or {}).get("case_snapshot") or {}
+        fingerprint = str((run.result or {}).get("rules_fingerprint") or "")
+        run.status = "running"
+        if case is None:
+            run.status = "needs_review"
+            run.score = 0.5
+            run.result = {
+                **(run.result or {}),
+                "judge": {"source": "rule", "status": "needs_review", "reason": "用例记录缺失，须复核", "confidence": 0.0, "event_ids": []},
+                "finished_at": iso(datetime.now(timezone.utc)),
+            }
+            db.commit()
+            continue
+        try:
+            live = _execute_live_case(case, payload.version, task_id, config)
+            _persist_live_case(db, run, case, suite, snapshot, fingerprint, live)
+        except Exception as exc:  # noqa: BLE001
+            message = f"{type(exc).__name__}: {str(exc)[:300]}"
+            run.status = "needs_review"
+            run.score = 0.5
+            run.result = {
+                "judge": {"source": "rule", "status": "needs_review", "reason": f"真实模型执行异常，须复核：{message}", "confidence": 0.0, "event_ids": []},
+                "adapter": "real_agent",
+                "execution_mode": "live_model",
+                "suite_version": suite.version,
+                "case_snapshot": snapshot,
+                "rules_fingerprint": fingerprint,
+                "adapter_error": message,
+                "evidence_level": "live_model",
+            }
+            db.add(TraceEvent(run_id=run.id, type="error", output=None, error=message, params={"stage": "live_execution"}))
+        db.commit()
+
+    rows = list(db.scalars(
+        select(TestRun).where(TestRun.task_id == task_id).order_by(TestRun.created_at)
+    ).all())
+    remaining = sum(row.status in {"pending", "running"} for row in rows)
+    completed = sum(row.status in FINAL_STATUSES for row in rows)
+    return {
+        "task_id": task_id,
+        "version": payload.version,
+        "completed": completed,
+        "remaining": remaining,
+        "finished": remaining == 0,
+        "run": run_view(rows, suite),
     }
 
 

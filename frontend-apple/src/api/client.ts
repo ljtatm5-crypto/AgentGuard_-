@@ -15,6 +15,7 @@ import type {
   JudgeResult,
   Metrics,
   P0ComparisonResponse,
+  P0LiveChunkResponse,
   RealAgentRuntimeConfig,
   RealAgentTurn,
   RunExplanation,
@@ -232,6 +233,16 @@ export const api = {
     request<P0ComparisonResponse>('/p0/run-live-comparison', schemas.p0Comparison, {
       method: 'POST',
       body: JSON.stringify({ suite_id: suiteId }),
+    }),
+  runLiveP0Chunk: (payload: {
+    suite_id?: string
+    version: 'v1.0' | 'v2.0'
+    task_id?: string
+    limit?: number
+  }) =>
+    request<P0LiveChunkResponse>('/p0/run-live-chunk', schemas.p0LiveChunk, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   /* ---------------- 缺陷与攻击链（B 提供样本） ---------------- */

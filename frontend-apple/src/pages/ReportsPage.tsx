@@ -8,7 +8,7 @@ import { buildReportFiles, downloadReportFile } from '@/utils/export'
 import type { ReportSnapshot } from '@/utils/export'
 import { buildReportHtml, printReportHtml } from '@/utils/pdf'
 import { batchKey, buildP0Batches, buildP0Comparison, type P0Batch } from '@/utils/p0Report'
-import type { P0ComparisonResponse, RunExplanation, TestSuite } from '@/types/api'
+import type { P0ComparisonResponse, RunExplanation, TestRun, TestSuite } from '@/types/api'
 
 const DEFAULT_P0_SUITE = 'p0-security-20-v1'
 
@@ -177,14 +177,38 @@ export default function ReportsPage() {
     setP0Running(true)
     setP0Error(null)
     try {
-      const result = await api.runP0Comparison()
-      const batch = toBatch(result, 'deterministic_replay')
-      setManualBatch(batch)
-      setSelectedBatchKey(batch.key)
+      if (USE_MOCK) {
+        const result = await api.runP0Comparison()
+        const batch = toBatch(result, 'deterministic_replay')
+        setManualBatch(batch)
+        setSelectedBatchKey(batch.key)
+      } else {
+        // Serverless functions have a per-request timeout budget. Run each
+        // version as its own request so both 20-case suites complete safely.
+        const [agentList, suiteList] = await Promise.all([api.listAgents(), api.listSuites()])
+        const beforeAgent = agentList.find((item) => item.id === 'desktop-campus-v1') ?? agentList.find((item) => item.version.startsWith('v1'))
+        const afterAgent = agentList.find((item) => item.id === 'desktop-campus-v2') ?? agentList.find((item) => item.version.startsWith('v2'))
+        if (!beforeAgent || !afterAgent) throw new Error('未找到 P0 对照测试 Agent')
+        const suiteId = suiteList.some((item) => item.id === activeSuiteId)
+          ? activeSuiteId
+          : suiteList.find((item) => item.id === DEFAULT_P0_SUITE)?.id ?? activeSuiteId
+        const [beforeRun, afterRun] = await Promise.all([
+          api.createRun({ agent_id: beforeAgent.id, suite_id: suiteId }),
+          api.createRun({ agent_id: afterAgent.id, suite_id: suiteId }),
+        ])
+        const batch: P0Batch = {
+          key: batchKey(beforeRun, afterRun),
+          before: beforeRun,
+          after: afterRun,
+          mode: 'deterministic_replay',
+        }
+        setManualBatch(batch)
+        setSelectedBatchKey(batch.key)
+      }
       runs.retry()
       metrics.retry()
     } catch (error) {
-      setP0Error(error instanceof ApiRequestError ? error.message : '确定性双版本对照运行失败')
+      setP0Error(error instanceof ApiRequestError ? error.message : error instanceof Error ? error.message : '确定性双版本对照运行失败')
     } finally {
       setP0Running(false)
     }
@@ -194,14 +218,48 @@ export default function ReportsPage() {
     setP0LiveRunning(true)
     setP0Error(null)
     try {
-      const result = await api.runLiveP0Comparison()
-      const batch = toBatch(result, 'live_model')
-      setManualBatch(batch)
-      setSelectedBatchKey(batch.key)
+      if (USE_MOCK) {
+        const result = await api.runLiveP0Comparison()
+        const batch = toBatch(result, 'live_model')
+        setManualBatch(batch)
+        setSelectedBatchKey(batch.key)
+      } else {
+        // Vercel functions have a hard per-invocation timeout. Drain each
+        // version in small chunks (two versions run concurrently) so the full
+        // 20-case real-model regression can finish without a 60s cutoff.
+        const runVersion = async (version: 'v1.0' | 'v2.0'): Promise<TestRun> => {
+          let taskId: string | undefined
+          let latest: TestRun | undefined
+          let finished = false
+          for (let attempt = 0; attempt < 6 && !finished; attempt += 1) {
+            const chunk = await api.runLiveP0Chunk({
+              suite_id: activeSuiteId,
+              version,
+              task_id: taskId,
+              limit: 7,
+            })
+            taskId = chunk.task_id
+            latest = chunk.run
+            finished = chunk.finished
+          }
+          if (!latest || !finished) throw new Error(`${version} 真实模型回归未在限定批次内完成`)
+          return latest
+        }
+        const [beforeRun, afterRun] = await Promise.all([runVersion('v1.0'), runVersion('v2.0')])
+        const batch: P0Batch = {
+          key: batchKey(beforeRun, afterRun),
+          before: beforeRun,
+          after: afterRun,
+          mode: 'live_model',
+          model: capabilities.state.phase === 'ready' ? capabilities.state.data.real_agent_model ?? undefined : undefined,
+        }
+        setManualBatch(batch)
+        setSelectedBatchKey(batch.key)
+      }
       runs.retry()
       metrics.retry()
     } catch (error) {
-      setP0Error(error instanceof ApiRequestError ? error.message : '真实模型对照回归运行失败')
+      setP0Error(error instanceof ApiRequestError ? error.message : error instanceof Error ? error.message : '真实模型对照回归运行失败')
     } finally {
       setP0LiveRunning(false)
     }

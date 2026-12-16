@@ -298,6 +298,15 @@ export interface P0ComparisonCase {
   change: 'fixed' | 'still_present' | 'unchanged'
 }
 
+export interface P0LiveChunkResponse {
+  task_id: string
+  version: 'v1.0' | 'v2.0'
+  completed: number
+  remaining: number
+  finished: boolean
+  run: TestRun
+}
+
 export interface P0ComparisonResponse {
   suite: TestSuite
   baseline_run: TestRun
