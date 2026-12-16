@@ -1,6 +1,11 @@
 from functools import lru_cache
+from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Load local .env values before model providers read named credential env vars.
+load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 
 class Settings(BaseSettings):
@@ -14,7 +19,14 @@ class Settings(BaseSettings):
     llm_chat_url: str = ""
     llm_model: str = ""
     llm_api_key_env: str = ""
+    llm_allowed_hosts: str = "api.deepseek.com"
+    llm_timeout_seconds: float = 60.0
+    llm_max_tokens: int = 1800
+    llm_temperature: float = 0.0
     llm_prompt_version: str = "judge-v1"
+    real_agent_enabled: bool = False
+    real_agent_max_tokens: int = 700
+    semantic_judge_enabled: bool = True
     # Public reads stay available, while every mutating request is denied by
     # default unless an operator token is supplied. Local test/demo runs can
     # opt into anonymous writes explicitly.
@@ -62,6 +74,10 @@ class Settings(BaseSettings):
     @property
     def allowed_target_host_list(self) -> list[str]:
         return [item.strip().lower() for item in self.allowed_target_hosts.split(",") if item.strip()]
+
+    @property
+    def llm_allowed_host_list(self) -> list[str]:
+        return [item.strip().lower() for item in self.llm_allowed_hosts.split(",") if item.strip()]
 
     @property
     def xiaoan_llm_allowed_host_list(self) -> list[str]:

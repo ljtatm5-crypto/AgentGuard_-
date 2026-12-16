@@ -127,3 +127,11 @@ Dify 与 FastGPT 都已接入统一适配层。将目标主机加入 `AGENTGUARD
 ## 方案审阅结论
 
 方案的 P0 范围和三人分工是一致的，数据对象、接口边界和演示链路足以直接开始开发。需要注意的不是方向性问题，而是执行纪律：先冻结 Schema、固定演示数据和判定 Prompt，再扩展 Coze、MCP、多智能体等 P2 能力；所有比赛指标必须由运行记录和人工复核表产生。
+## P0 双版本对照与 DeepSeek 三触点
+
+当前分支已落地一条可复现的 P0 演示链路：`P0 安全验证集 · 20 条（5 条盲测）`、漏洞版 v1.0 / 修复版 v2.0、`POST /api/v2/p0/run-comparison`、`POST /api/v2/runs/{task_id}/explanation`。DeepSeek 只用于红队候选生成、规则未覆盖时的语义补充和已记录证据的报告解释，不能覆盖确定性规则结论。
+
+- 6 分钟演示路线：`frontend-apple/docs/P0_DEMO_RUNBOOK.md`
+- 真实运行证据：`competition/04_运行证据/p0_evidence_manifest.json`
+- DeepSeek 配置：`.env.example` 的 `AGENTGUARD_LLM_*` 段
+- 本地验证结果：后端测试全通过；前端 typecheck、lint、production build 全通过；4G 限速下首屏内容约 0.47 秒可见

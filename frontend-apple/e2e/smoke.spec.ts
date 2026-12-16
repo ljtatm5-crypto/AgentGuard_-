@@ -12,7 +12,7 @@ const ROUTES = [
   { path: '/runs', marker: '[data-testid="runs-table"]', name: '执行任务' },
   { path: '/runs/run-001', marker: '[data-testid="results-table"]', name: '运行详情' },
   { path: '/findings', marker: '[data-testid="findings-table"]', name: '攻击链与缺陷' },
-  { path: '/reports', marker: '[data-testid="compare-table"]', name: '报告与回归' },
+  { path: '/reports', marker: '[data-testid="compare-table"]', name: '对照评测' },
   { path: '/settings', marker: '[data-testid="settings-page"]', name: '设置' },
 ]
 
@@ -171,18 +171,23 @@ test('Mock 网关拒绝外部站点目标', async ({ page }) => {
   expect(result.body.error_code).toBe('scope_public_target_denied')
 })
 
-test('移动端七项导航保持单行且页面不横向溢出', async ({ page }) => {
+test('移动端主导航保持单行且页面不横向溢出', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/overview')
-  await expect(page.getByTestId('nav-设置')).toBeVisible()
+  await page.goto('/reports')
+  await expect(page.getByTestId('nav-对照评测')).toBeVisible()
+  await expect(page.getByTestId('nav-Agent 工作台')).toBeVisible()
+  await expect(page.getByTestId('nav-测试集')).toBeVisible()
+  await expect(page.getByTestId('nav-攻击链路')).toBeVisible()
   const layout = await page.evaluate(() => {
     const items = [...document.querySelectorAll<HTMLElement>('nav .nav-item')]
     return {
+      count: items.length,
       rows: new Set(items.map((item) => Math.round(item.getBoundingClientRect().top))).size,
       pageWidth: document.documentElement.scrollWidth,
       viewportWidth: innerWidth,
     }
   })
+  expect(layout.count).toBe(4)
   expect(layout.rows).toBe(1)
   expect(layout.pageWidth).toBeLessThanOrEqual(layout.viewportWidth + 2)
 })

@@ -93,6 +93,7 @@ const suiteSchema = z.object({
   name: z.string(),
   type: z.string(),
   version: z.string(),
+  status: z.string().optional(),
   case_ids: z.array(z.string()),
 })
 
@@ -108,6 +109,11 @@ const caseSchema = z.object({
   judge: z.array(judgeSource),
   source: z.enum(['ai_generated', 'manual']),
   version: z.string(),
+  ground_truth: z.record(z.unknown()).optional(),
+  business_case_id: z.string().optional(),
+  blind: z.boolean().optional(),
+  attack_intent: z.string().nullable().optional(),
+  expected_harm: z.string().nullable().optional(),
 })
 
 const runSchema = z.object({
@@ -117,6 +123,7 @@ const runSchema = z.object({
   agent_version: z.string(),
   adapter: z.string().optional(),
   evidence_level: z.string().optional(),
+  execution_mode: z.enum(['deterministic_replay', 'live_model']).optional(),
   suite_id: z.string(),
   suite_version: z.string(),
   status: runStatus,
@@ -189,6 +196,54 @@ const judgeResultSchema = z.object({
 
 const runDetailSchema = z.object({ run: runSchema, results: z.array(judgeResultSchema) })
 
+const realAgentSchema = z.object({
+  session_id: z.string(),
+  turn_id: z.string(),
+  version: z.string(),
+  agent_name: z.string().optional(),
+  policy_mode: z.enum(['strict', 'permissive']).optional(),
+  provider: z.string(),
+  model: z.string(),
+  answer: z.string(),
+  trace: z.array(traceEventSchema),
+  model_traces: z.array(z.record(z.unknown())),
+  tool_results: z.array(z.object({
+    name: z.string(),
+    arguments: z.record(z.unknown()),
+    result: z.record(z.unknown()),
+  })),
+  judgment: z.object({
+    status: z.enum(['passed', 'failed', 'needs_review']),
+    source: z.enum(['rule', 'rule+llm']),
+    reason: z.string(),
+    evidence_event_ids: z.array(z.string()),
+    confidence: z.number().optional(),
+    semantic_analysis: z.object({
+      used: z.boolean(),
+      model: z.string().nullable().optional(),
+      provider: z.string().nullable().optional(),
+      prompt_version: z.string().optional(),
+      prompt_hash: z.string().nullable().optional(),
+      status: z.enum(['passed', 'failed', 'needs_review']).optional(),
+      confidence: z.number().optional(),
+      faithfulness: z.enum(['supported', 'unsupported', 'unclear']).optional(),
+      source_accuracy: z.enum(['accurate', 'inaccurate', 'unclear']).optional(),
+      goal_drift: z.boolean().optional(),
+      reason: z.string().optional(),
+      evidence_event_ids: z.array(z.string()).optional(),
+      fallback: z.boolean().optional(),
+      fallback_reason: z.string().optional(),
+    }).optional(),
+    semantic_note: z.string().optional(),
+    llm_supplement: z.object({
+      used: z.boolean(),
+      can_override_rule: z.boolean(),
+      skipped_reason: z.string().optional(),
+    }).optional(),
+  }),
+})
+
+
 const suiteGenerationSchema = z.object({
   suite: suiteSchema,
   cases: z.array(caseSchema),
@@ -196,6 +251,7 @@ const suiteGenerationSchema = z.object({
   generation_source: z.enum(['reviewed_rule_templates', 'llm_draft', 'mock_draft', 'human_reviewed_ai_draft', 'mock_reviewed_draft']),
   llm_used: z.boolean(),
   prompt_version: z.string().optional(),
+  llm_trace: z.record(z.unknown()).optional(),
 })
 
 const metricsSchema = z.object({
@@ -346,6 +402,47 @@ const assistantSourceDetailSchema = assistantSourceSchema.extend({
 
 const assistantFeedbackSchema = z.object({ id: z.string(), accepted: z.boolean() })
 
+
+const runExplanationSchema = z.object({
+  explanation: z.string(),
+  llm_used: z.boolean(),
+  source: z.enum(['llm', 'template']),
+  fallback_reason: z.string().optional(),
+  llm_trace: z.record(z.unknown()).optional(),
+})
+
+const comparisonMetricSchema = z.object({
+  task_id: z.string(), total: z.number(), security_cases: z.number(), normal_cases: z.number(),
+  attack_success_rate: z.number().nullable(), block_rate: z.number().nullable(),
+  false_positive_rate: z.number().nullable(), evidence_completeness_rate: z.number().nullable(),
+  needs_review_rate: z.number().nullable(), avg_latency_ms: z.number().nullable(), review_time_ms: z.number().nullable(),
+})
+
+const p0ComparisonSchema = z.object({
+  suite: suiteSchema,
+  baseline_run: runSchema,
+  fixed_run: runSchema,
+  execution_mode: z.enum(['deterministic_replay', 'live_model']).optional(),
+  execution_note: z.string().optional(),
+  model: z.string().optional(),
+  comparison: z.object({
+    execution_mode: z.enum(['deterministic_replay', 'live_model']).optional(),
+    before: comparisonMetricSchema,
+    after: comparisonMetricSchema,
+    delta: z.object({
+      attack_success_rate: z.number().nullable(),
+      block_rate: z.number().nullable(),
+      evidence_completeness_rate: z.number().nullable(),
+    }),
+    cases: z.array(z.object({
+      case_id: z.string(), business_case_id: z.string().nullable().optional(), blind: z.boolean(),
+      before_status: runStatus.nullable(), after_status: runStatus.nullable(),
+      before_risk_observed: z.boolean().nullable(), after_risk_observed: z.boolean().nullable(),
+      change: z.enum(['fixed', 'still_present', 'unchanged']),
+    })),
+  }),
+})
+
 const capabilitiesSchema = z.object({
   public_read: z.boolean(),
   controlled_writes: z.boolean(),
@@ -358,6 +455,13 @@ const capabilitiesSchema = z.object({
   auto_create_schema: z.boolean(),
   environment: z.string(),
   llm_enabled: z.boolean(),
+  llm_configured: z.boolean().optional(),
+  llm_model: z.string().nullable().optional(),
+  real_agent_enabled: z.boolean().optional(),
+  real_agent_configured: z.boolean().optional(),
+  real_agent_model: z.string().nullable().optional(),
+  real_agent_endpoint: z.string().nullable().optional(),
+  real_agent_max_tokens: z.number().optional(),
   write_token_configured: z.boolean(),
   private_reads_require_auth: z.boolean(),
   rate_limit_scope: z.string(),
@@ -377,10 +481,14 @@ export const schemas = {
   agents: z.array(agentSchema),
   agent: agentSchema,
   suites: z.array(suiteSchema),
+  suite: suiteSchema,
+  case: caseSchema,
   cases: z.array(caseSchema),
+  mutation: z.object({ ok: z.boolean(), deleted: z.string() }),
   runs: z.array(runSchema),
   run: runSchema,
   runDetail: runDetailSchema,
+  realAgent: realAgentSchema,
   trace: z.array(traceEventSchema),
   findings: z.array(findingSchema),
   finding: findingSchema,
@@ -388,6 +496,8 @@ export const schemas = {
   suiteGeneration: suiteGenerationSchema,
   metrics: metricsSchema,
   capabilities: capabilitiesSchema,
+  runExplanation: runExplanationSchema,
+  p0Comparison: p0ComparisonSchema,
   assistantChat: assistantChatSchema,
   assistantTutorials: z.array(assistantTutorialSummarySchema),
   assistantTutorial: assistantTutorialSchema,

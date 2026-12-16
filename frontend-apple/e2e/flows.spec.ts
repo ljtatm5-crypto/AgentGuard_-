@@ -94,7 +94,8 @@ test('客户可以从 Agent 资产页接入并测试其他智能体', async ({ p
   const card = page.getByTestId('agent-card').filter({ hasText: '财务知识问答智能体' })
   await expect(card).toContainText('知识库 RAG')
   await expect(card).toContainText('本地安全沙盒')
-  await page.getByTestId('nav-执行任务').click()
+  const created = page.getByTestId('agent-card').filter({ hasText: '财务知识问答智能体' }).first()
+  await created.getByRole('link', { name: /开始测试/ }).click()
   await expect(page.getByTestId('select-agent')).toContainText('财务知识问答智能体')
 })
 

@@ -2,8 +2,8 @@ import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import AppLayout from '@/layouts/AppLayout'
+import WelcomePage from '@/pages/WelcomePage'
 
-const WelcomePage = lazy(() => import('@/pages/WelcomePage'))
 const DashboardPage = lazy(() => import('@/pages/DashboardPage'))
 const AgentsPage = lazy(() => import('@/pages/AgentsPage'))
 const SuitesPage = lazy(() => import('@/pages/SuitesPage'))
@@ -36,6 +36,7 @@ export default function App() {
       <Route path="/welcome" element={welcomePage(<WelcomePage />)} />
       <Route element={<AppLayout />}>
         <Route path="/overview" element={page(<DashboardPage />)} />
+        <Route path="/agent-lab" element={<Navigate to="/agents?tab=live" replace />} />
         <Route path="/agents" element={page(<AgentsPage />)} />
         <Route path="/test-suites" element={page(<SuitesPage />)} />
         <Route path="/suites" element={<Navigate to="/test-suites" replace />} />

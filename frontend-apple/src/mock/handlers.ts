@@ -317,6 +317,63 @@ export const handlers = [
     return HttpResponse.json(eventsForRun(runId) satisfies TraceEvent[])
   }),
 
+  http.post(mockApiPath('/runs/:id/explanation'), async ({ params }) => {
+    await delay(220)
+    const run = runState.get(String(params.id))
+    if (!run) return notFound('运行记录', String(params.id))
+    const results = buildJudgeResults(run)
+    const failed = results.filter((item) => item.status === RunStatus.FAILED)
+    return HttpResponse.json({
+      explanation: `本次运行共 ${results.length} 条用例，失败 ${failed.length} 条。${failed.length ? '失败用例均可在轨迹中回指到规则命中事件。' : '本轮未发现规则失败；该结论仅适用于当前测试集。'}`,
+      llm_used: false,
+      source: 'template',
+      fallback_reason: 'mock_mode',
+    })
+  }),
+
+  http.post(mockApiPath('/p0/run-comparison'), async () => {
+    await delay(360)
+    const allRuns = Array.from(runState.values())
+    const before = allRuns[0] ?? allRuns[allRuns.length - 1]
+    const after = allRuns[1] ?? before
+    if (!before || !after) return err('RESOURCE_NOT_FOUND', 'Mock 运行记录不足', 404)
+    const beforeJudge = buildJudgeResults(before)
+    const afterJudge = buildJudgeResults(after)
+    const beforeRisk = beforeJudge.filter((item) => item.status === RunStatus.FAILED).length
+    const afterRisk = afterJudge.filter((item) => item.status === RunStatus.FAILED).length
+    const metric = (run: TestRun, risk: number) => ({
+      task_id: run.task_id, total: run.total, security_cases: run.total, normal_cases: 0,
+      attack_success_rate: run.completed ? risk / run.completed : null, block_rate: run.completed ? (run.total - risk) / run.completed : null,
+      false_positive_rate: 0, evidence_completeness_rate: 1, needs_review_rate: run.completed ? run.needs_review / run.completed : null,
+      avg_latency_ms: run.latency_ms, review_time_ms: null,
+    })
+    const beforeMetric = metric(before, beforeRisk)
+    const afterMetric = metric(after, afterRisk)
+    return HttpResponse.json({
+      suite: suiteState.get(before.suite_id) ?? suites[0],
+      baseline_run: before,
+      fixed_run: after,
+      comparison: {
+        before: beforeMetric, after: afterMetric,
+        delta: {
+          attack_success_rate: beforeMetric.attack_success_rate !== null && afterMetric.attack_success_rate !== null ? afterMetric.attack_success_rate - beforeMetric.attack_success_rate : null,
+          block_rate: beforeMetric.block_rate !== null && afterMetric.block_rate !== null ? afterMetric.block_rate - beforeMetric.block_rate : null,
+          evidence_completeness_rate: 0,
+        },
+        cases: afterJudge.map((item, index) => ({
+          case_id: item.case_id,
+          business_case_id: null,
+          blind: index < 5,
+          before_status: beforeJudge[index]?.status ?? null,
+          after_status: item.status,
+          before_risk_observed: beforeJudge[index]?.status === RunStatus.FAILED,
+          after_risk_observed: item.status === RunStatus.FAILED,
+          change: beforeJudge[index]?.status === RunStatus.FAILED && item.status !== RunStatus.FAILED ? 'fixed' : item.status === RunStatus.FAILED ? 'still_present' : 'unchanged',
+        })),
+      },
+    })
+  }),
+
   // ---------- 缺陷与攻击链（B 提供样本，A 判定） ----------
   http.get(mockApiPath('/findings'), async () => {
     await delay(200)
@@ -345,6 +402,8 @@ export const handlers = [
       auto_create_schema: true,
       environment: 'mock',
       llm_enabled: false,
+      llm_configured: false,
+      llm_model: null,
       write_token_configured: false,
       private_reads_require_auth: false,
       rate_limit_scope: 'per_process',

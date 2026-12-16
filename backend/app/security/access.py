@@ -113,7 +113,14 @@ def is_private_read(method: str, path: str) -> bool:
 
 
 def is_operator_request(request: Request) -> bool:
-    return getattr(request.state, "principal", None) is not None
+    principal = getattr(request.state, "principal", None)
+    return principal is not None and principal.role == "operator"
+
+
+def is_limited_demo_request(request: Request) -> bool:
+    """Anonymous local demo: can write, but sees only the curated P0 scope."""
+    settings = get_settings()
+    return settings.allow_anonymous_writes and settings.environment != "test"
 
 
 def _principal(request: Request, settings: Settings) -> Principal | None:
@@ -122,7 +129,11 @@ def _principal(request: Request, settings: Settings) -> Principal | None:
     # behind an environment flag; the secure default remains deny-by-default.
     if settings.allow_anonymous_writes:
         client = request.client.host if request.client else "unknown"
-        return Principal(subject=f"anonymous-demo:{client}", role="operator")
+        # Test harnesses use the anonymous switch as a convenience for full
+        # operator flows; local/production demos get write access without
+        # operator-level visibility of internal suites and evidence.
+        role = "operator" if settings.environment == "test" else "demo"
+        return Principal(subject=f"anonymous-demo:{client}", role=role)
 
     supplied = _bearer_token(request)
     expected = settings.write_token.strip()

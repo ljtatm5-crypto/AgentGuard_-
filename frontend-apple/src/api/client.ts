@@ -14,6 +14,10 @@ import type {
   Finding,
   JudgeResult,
   Metrics,
+  P0ComparisonResponse,
+  RealAgentRuntimeConfig,
+  RealAgentTurn,
+  RunExplanation,
   TestCase,
   TestRun,
   TestSuite,
@@ -41,6 +45,11 @@ const DASHBOARD_CACHE_STORAGE = 'agentguard.dashboardSnapshot.v1'
 const GET_CACHE_TTL_MS = 15_000
 const getCache = new Map<string, { expiresAt: number; data: unknown }>()
 const inflightGets = new Map<string, Promise<unknown>>()
+let mockRuntimeReady: Promise<void> = Promise.resolve()
+
+export function setMockRuntimeReady(ready: Promise<void>): void {
+  mockRuntimeReady = ready
+}
 
 export function getControlKey(): string {
   if (typeof window === 'undefined') return ''
@@ -81,6 +90,7 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
   }
 
   const execute = async (): Promise<T> => {
+  if (USE_MOCK) await mockRuntimeReady
   let lastError: unknown
   for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
     try {
@@ -173,6 +183,16 @@ export const api = {
   listSuites: () => request<TestSuite[]>('/test-suites', schemas.suites),
   listCases: (suiteId: string) =>
     request<TestCase[]>(`/test-suites/${suiteId}/cases`, schemas.cases),
+  createSuite: (payload: { name: string; type?: string; version?: string }) =>
+    request<TestSuite>('/test-suites', schemas.suite, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSuite: (suiteId: string) =>
+    request<{ ok: boolean; deleted: string }>(`/test-suites/${suiteId}`, schemas.mutation, { method: 'DELETE' }),
+  createCase: (suiteId: string, payload: Record<string, unknown>) =>
+    request<TestCase>(`/test-suites/${suiteId}/cases`, schemas.case, { method: 'POST', body: JSON.stringify(payload) }),
+  updateCase: (suiteId: string, caseId: string, payload: Record<string, unknown>) =>
+    request<TestCase>(`/test-suites/${suiteId}/cases/${caseId}`, schemas.case, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteCase: (suiteId: string, caseId: string) =>
+    request<{ ok: boolean; deleted: string }>(`/test-suites/${suiteId}/cases/${caseId}`, schemas.mutation, { method: 'DELETE' }),
   generateSuite: (payload: { agent_id: string; test_type: string; use_ai?: boolean }) =>
     request('/test-suites/generate', schemas.suiteGeneration, {
       method: 'POST',
@@ -201,6 +221,18 @@ export const api = {
   rejudge: (id: string) =>
     request<JudgeResult[]>(`/runs/${id}/judge`, schemas.judgeResults, { method: 'POST' }),
   getTrace: (runId: string) => request<TraceEvent[]>(`/runs/${runId}/trace`, schemas.trace),
+  explainRun: (runId: string) =>
+    request<RunExplanation>(`/runs/${runId}/explanation`, schemas.runExplanation, { method: 'POST' }),
+  runP0Comparison: (suiteId = 'p0-security-20-v1') =>
+    request<P0ComparisonResponse>('/p0/run-comparison', schemas.p0Comparison, {
+      method: 'POST',
+      body: JSON.stringify({ suite_id: suiteId }),
+    }),
+  runLiveP0Comparison: (suiteId = 'p0-security-20-v1') =>
+    request<P0ComparisonResponse>('/p0/run-live-comparison', schemas.p0Comparison, {
+      method: 'POST',
+      body: JSON.stringify({ suite_id: suiteId }),
+    }),
 
   /* ---------------- 缺陷与攻击链（B 提供样本） ---------------- */
   listFindings: () => request<Finding[]>('/findings', schemas.findings),
@@ -236,6 +268,12 @@ export const api = {
     request<AssistantSource & { content: string; source_version: string }>(`/assistant/sources/${id}`, schemas.assistantSource),
 
   /* ---------------- 指标聚合 ---------------- */
+  chatRealAgent: (payload: { message: string; session_id?: string | null; version: string; config: RealAgentRuntimeConfig }) =>
+    request<RealAgentTurn>('/agent/chat', schemas.realAgent, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   getMetrics: () => request<Metrics>('/metrics', schemas.metrics),
 }
 

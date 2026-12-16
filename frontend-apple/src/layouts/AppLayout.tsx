@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from 'motion/react'
-import { SquaresFour, Stack, PlayCircle, CirclesThreePlus, ChartPieSlice, Graph, GearSix, MagnifyingGlass, CaretRight, Sun, Moon, Command, X } from '@phosphor-icons/react'
+import { Stack, ChartPieSlice, Graph, MagnifyingGlass, CaretRight, Sun, Moon, Command, X, Robot } from '@phosphor-icons/react'
 const XiaoAnPanel = lazy(() => import('@/components/xiaoan/XiaoAnPanel'))
 
 const PAGE_PREFETCH: Record<string, () => Promise<unknown>> = {
@@ -15,14 +15,17 @@ const PAGE_PREFETCH: Record<string, () => Promise<unknown>> = {
 }
 
 const NAV = [
-  { to: '/overview', label: '总览', shortLabel: '总览', icon: SquaresFour, hint: '查看测试进展' },
-  { to: '/agents', label: 'Agent 资产', shortLabel: '资产', icon: CirclesThreePlus, hint: '知识库与工具权限' },
-  { to: '/test-suites', label: '测试集', shortLabel: '测试集', icon: Stack, hint: '用例与预期行为' },
-  { to: '/runs', label: '执行任务', shortLabel: '执行', icon: PlayCircle, hint: '启动测试与查看轨迹' },
-  { to: '/findings', label: '攻击链与缺陷', shortLabel: '缺陷', icon: Graph, hint: '定位问题与回溯证据' },
-  { to: '/reports', label: '报告与回归', shortLabel: '报告', icon: ChartPieSlice, hint: '对比版本并导出报告' },
-  { to: '/settings', label: '设置', shortLabel: '设置', icon: GearSix, hint: '偏好与安全范围' },
+  { to: '/reports', label: '对照评测', shortLabel: '评测', icon: ChartPieSlice, hint: '双版本回归、真实批量与证据对比' },
+  { to: '/agents', label: 'Agent 工作台', shortLabel: 'Agent', icon: Robot, hint: '资产总览、在线调试与七阶段证据链' },
+  { to: '/test-suites', label: '测试集', shortLabel: '测试集', icon: Stack, hint: '20 条 P0 用例与 AI 变体' },
+  { to: '/findings', label: '攻击链路', shortLabel: '链路', icon: Graph, hint: '攻击链节点、缺陷证据与回指定位' },
 ]
+
+const HIDDEN_ROUTE_LABELS: Record<string, string> = {
+  '/overview': '总览',
+  '/runs': '执行详情',
+  '/settings': '设置',
+}
 
 export default function AppLayout() {
   const location = useLocation()
@@ -36,10 +39,11 @@ export default function AppLayout() {
   const dialog = useRef<HTMLDivElement>(null)
   const [theme, setTheme] = useState(() => localStorage.getItem('agentguard-appearance') || 'light')
   // 未匹配任何导航项时（如 404），不能沿用 NAV[0] 的标签，否则标题与面包屑会误报「总览」
+  const hiddenRoute = Object.entries(HIDDEN_ROUTE_LABELS).find(([path]) => location.pathname === path || location.pathname.startsWith(`${path}/`))
   const active = location.pathname === '/'
     ? NAV[0]
     : NAV.find(n => location.pathname === n.to || location.pathname.startsWith(`${n.to}/`))
-      ?? { ...NAV[0], label: '页面未找到', shortLabel: '未找到', hint: '该地址不在导航范围内' }
+      ?? { ...NAV[0], label: hiddenRoute?.[1] ?? '页面未找到', shortLabel: hiddenRoute?.[1] ?? '未找到', hint: '该地址不在主导航范围内' }
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('agentguard-appearance', theme) }, [theme])
   useEffect(() => { document.title = `${active.label} · AgentGuard 智测盾` }, [active.label])
   useEffect(() => {

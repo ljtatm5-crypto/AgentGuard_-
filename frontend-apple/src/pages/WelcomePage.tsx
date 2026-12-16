@@ -30,6 +30,7 @@ export default function WelcomePage() {
   const navigate = useNavigate()
   const reduce = useReducedMotion()
   const [leaving, setLeaving] = useState(false)
+  const [showScene, setShowScene] = useState(false)
   const timeout = useRef<number | null>(null)
   const pointerX = useMotionValue(0)
   const pointerY = useMotionValue(0)
@@ -47,8 +48,24 @@ export default function WelcomePage() {
   const enterSystem = useCallback(() => {
     if (leaving) return
     setLeaving(true)
-    timeout.current = window.setTimeout(() => navigate('/overview'), reduce ? 80 : 720)
+    timeout.current = window.setTimeout(() => navigate('/reports'), reduce ? 80 : 720)
   }, [leaving, navigate, reduce])
+
+  useEffect(() => {
+    if (reduce) return
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
+      cancelIdleCallback?: (handle: number) => void
+    }
+    const reveal = () => setShowScene(true)
+    const handle = idleWindow.requestIdleCallback
+      ? idleWindow.requestIdleCallback(reveal, { timeout: 1400 })
+      : window.setTimeout(reveal, 700)
+    return () => {
+      if (idleWindow.cancelIdleCallback) idleWindow.cancelIdleCallback(handle)
+      else window.clearTimeout(handle)
+    }
+  }, [reduce])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -150,7 +167,7 @@ export default function WelcomePage() {
         >
           <motion.div className="welcome-3d-shell" style={{ rotateX, rotateY }}>
             <div className="welcome-core-fallback"><BrandMark /></div>
-            <Suspense fallback={null}><WelcomeScene /></Suspense>
+            {showScene && <Suspense fallback={null}><WelcomeScene /></Suspense>}
             <div className="welcome-core-glow" aria-hidden="true" />
             <div className="welcome-orbit welcome-orbit-a" aria-hidden="true" />
             <div className="welcome-orbit welcome-orbit-b" aria-hidden="true" />

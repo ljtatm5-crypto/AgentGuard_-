@@ -43,8 +43,8 @@ const PAGE_QUESTIONS: Record<string, string[]> = {
 }
 
 const PAGE_LABELS: Record<string, string> = {
-  '/overview': '总览', '/agents': 'Agent 资产', '/test-suites': '测试集', '/runs': '执行任务',
-  '/findings': '攻击链与缺陷', '/reports': '报告与回归', '/settings': '设置',
+  '/overview': '总览', '/agents': 'Agent 工作台', '/test-suites': '测试集', '/runs': '执行任务',
+  '/findings': '攻击链路', '/reports': '对照评测', '/settings': '设置',
 }
 
 function pageKey(pathname: string): string {

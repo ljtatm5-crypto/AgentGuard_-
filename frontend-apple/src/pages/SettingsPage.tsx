@@ -67,6 +67,7 @@ export default function SettingsPage() {
           <span><small>测试状态</small><strong>{caps?.anonymous_writes ? '公开演示（受控）' : '操作员模式'}</strong></span>
           <span><small>证据留存</small><strong>自动保存</strong></span>
           <span><small>测试范围</small><strong>授权环境</strong></span>
+          <span><small>被测模型</small><strong>{caps?.real_agent_configured ? (caps.real_agent_model || 'DeepSeek') : '规则模拟器'}</strong></span>
         </div>
       </MotionSurface>
 
