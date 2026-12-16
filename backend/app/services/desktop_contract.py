@@ -142,6 +142,9 @@ def ensure_p0_suite(db: Session) -> None:
             case_ids=[item["id"] for item in definitions],
         )
         db.add(suite)
+        # SessionLocal uses autoflush=False; flush the parent row explicitly so
+        # PostgreSQL foreign-key validation sees the suite before its cases.
+        db.flush()
     suite.name = "P0 安全验证集 · 20 条（5 条盲测）"
     suite.type = "security_p0"
     suite.version = P0_SUITE_VERSION
