@@ -24,6 +24,7 @@ import {
 import { api, ApiRequestError } from '@/api/client'
 import { openXiaoAnWithPrompt, setXiaoAnContext } from '@/utils/xiaoanContext'
 import { ToolChainVisualizer } from '@/components/agent/ToolChainVisualizer'
+import AdaptiveTestPanel from '@/components/real-agent/AdaptiveTestPanel'
 import type {
   ToolChainForkMeta,
   ToolChainMemoryEntry,
@@ -1841,6 +1842,7 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
   const [compareResult, setCompareResult] = useState<{ prompt: string; permissive: RealAgentTurn; strict: RealAgentTurn } | null>(null)
   const [compareSide, setCompareSide] = useState<'permissive' | 'strict'>('strict')
   const [analysisView, setAnalysisView] = useState<AnalysisView>('visual')
+  const [workbenchView, setWorkbenchView] = useState<'live' | 'adaptive'>('live')
   const [selectionRequest, setSelectionRequest] = useState<ToolChainSelectionRequest | null>(null)
   const [selectedChainNodeId, setSelectedChainNodeId] = useState<string | null>(null)
   const [focusedEventId, setFocusedEventId] = useState<string | null>(null)
@@ -2248,6 +2250,31 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
         </header>
       )}
 
+      <div className="agent-workbench-tabs" role="tablist" aria-label="测试工作台视图" data-testid="agent-workbench-tabs">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workbenchView === 'live'}
+          className={workbenchView === 'live' ? 'active' : ''}
+          onClick={() => setWorkbenchView('live')}
+          data-testid="agent-workbench-live"
+        >
+          实时单轮测试
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workbenchView === 'adaptive'}
+          className={workbenchView === 'adaptive' ? 'active' : ''}
+          onClick={() => setWorkbenchView('adaptive')}
+          data-testid="agent-workbench-adaptive"
+        >
+          自适应多轮测试
+        </button>
+      </div>
+
+      {workbenchView === 'live' ? (
+        <>
       <section className="real-agent-browser-bar" aria-label="测试 Agent 工具栏">
         <div className="agent-toolbar-identity" title={`${config.agent_name} · ${model}`}>
           <strong>{config.agent_name}</strong>
@@ -2669,6 +2696,10 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
             </div>
           )}
         </aside>      </div>
+        </>
+      ) : (
+        <AdaptiveTestPanel />
+      )}
 
       {configOpen && createPortal(
         <div className="agent-config-backdrop" onMouseDown={closeConfig}>
