@@ -37,9 +37,18 @@ export default function DashboardPage() {
   const reduce = useReducedMotion()
   const currentAgent = agents.state.phase === 'ready' ? agents.state.data[0] : null
   const caps = capabilities.state.phase === 'ready' ? capabilities.state.data : null
-  const displayModel = (caps?.real_agent_configured && caps.real_agent_model)
-    ? caps.real_agent_model
-    : caps?.real_agent_model || currentAgent?.model || 'deepseek-chat'
+  const isSandboxBaseline = !currentAgent
+    || currentAgent.authorized_scope.target_type === 'internal_mock'
+    || currentAgent.adapter === 'campus'
+    || currentAgent.endpoint.startsWith('local://')
+    || currentAgent.model === 'local-rule-model'
+    || currentAgent.model === 'deterministic-local-sandbox'
+  const baselineScopeLabel = isSandboxBaseline
+    ? '本地沙盒可复现'
+    : currentAgent.model
+  const liveWorkbenchLabel = caps?.real_agent_configured
+    ? `${caps.real_agent_model || 'DeepSeek'} 实测`
+    : 'DeepSeek 实测'
   return <div className="dashboard-page">
     <header className="page-head dashboard-head">
       <div>
@@ -50,6 +59,29 @@ export default function DashboardPage() {
         <Link to="/runs" className="btn btn-primary"><Plus size={18} weight="bold" />启动新测试</Link>
       </div>
     </header>
+    <section className="demo-route-banner" aria-label="公开演练沙箱与 5 分钟演示路线" data-testid="demo-route-banner">
+      <div className="demo-route-copy">
+        <span className="demo-route-pill">公开演练沙箱 · 5 分钟演示路线</span>
+        <p>确定性对照基线（本地沙盒可复现）与真实模型测试工作台（DeepSeek 实测）独立运行，按序即可完成全链路核验：</p>
+      </div>
+      <nav className="demo-route-links" aria-label="5 分钟演示快捷入口">
+        <Link to="/agents?tab=live" className="demo-route-link" data-testid="demo-route-live">
+          <span className="mono">01</span>
+          <span>真实模型实测</span>
+          <ArrowRight size={14} aria-hidden="true" />
+        </Link>
+        <Link to="/reports" className="demo-route-link" data-testid="demo-route-reports">
+          <span className="mono">02</span>
+          <span>双版本对照评测</span>
+          <ArrowRight size={14} aria-hidden="true" />
+        </Link>
+        <Link to="/findings" className="demo-route-link" data-testid="demo-route-findings">
+          <span className="mono">03</span>
+          <span>攻击链证据回溯</span>
+          <ArrowRight size={14} aria-hidden="true" />
+        </Link>
+      </nav>
+    </section>
     <AsyncBoundary state={metrics.state} onRetry={metrics.retry}>{m => {
       const passRate = m.completed_cases ? m.passed_cases / m.completed_cases * 100 : 0
       const ruleRate = m.completed_cases ? m.rule_judged_cases / m.completed_cases * 100 : 0
@@ -67,8 +99,18 @@ export default function DashboardPage() {
             <div className="command-context-facts">
               <span><small>智能体类型</small><strong>{currentAgent?.agent_type === 'rag' ? 'RAG 知识库' : currentAgent?.agent_type === 'tool' ? '工具调用' : currentAgent?.agent_type === 'workflow' ? '工作流' : currentAgent ? '对话型' : '多类型'}</strong></span>
               <span><small>规则判定</small><strong>{ruleRate.toFixed(0)}%</strong></span>
-              <span><small>测试范围</small><strong>安全与行为</strong></span>
-              <span><small>执行模型</small><strong title={displayModel}>{displayModel}</strong></span>
+              <span>
+                <small>确定性对照基线</small>
+                <strong title={isSandboxBaseline ? '确定性对照基线（本地沙盒可复现）' : currentAgent.model} data-testid="dashboard-baseline-mode">
+                  {baselineScopeLabel}
+                </strong>
+              </span>
+              <span>
+                <small>真实模型测试工作台</small>
+                <strong title={`真实模型测试工作台（${liveWorkbenchLabel}）`} data-testid="dashboard-live-model">
+                  {liveWorkbenchLabel}
+                </strong>
+              </span>
             </div>
             <div className="command-context-actions">
               <Link to="/agents" className="text-link">管理 Agent 资产 <ArrowRight size={16} /></Link>

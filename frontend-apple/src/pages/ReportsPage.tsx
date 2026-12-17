@@ -8,9 +8,46 @@ import { buildReportFiles, downloadReportFile } from '@/utils/export'
 import type { ReportSnapshot } from '@/utils/export'
 import { buildReportHtml, printReportHtml } from '@/utils/pdf'
 import { batchKey, buildP0Batches, buildP0Comparison, type P0Batch } from '@/utils/p0Report'
+import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import type { P0ComparisonResponse, RunExplanation, TestRun, TestSuite } from '@/types/api'
 
 const DEFAULT_P0_SUITE = 'p0-security-20-v1'
+
+function waitForElement<T extends Element>(selector: string, timeoutMs = 5000): Promise<T | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    const startedAt = Date.now()
+    const tick = () => {
+      const element = document.querySelector<T>(selector)
+      if (element) {
+        resolve(element)
+        return
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        resolve(null)
+        return
+      }
+      window.requestAnimationFrame(tick)
+    }
+    tick()
+  })
+}
+
+function openXiaoAnWithPrompt(question: string) {
+  // 小安面板为延迟挂载（约 700ms），需等待启动器出现后再唤起，避免点击丢失
+  void waitForElement<HTMLButtonElement>('[data-testid="xiaoan-launcher"]').then((launcher) => {
+    if (!launcher) return
+    launcher.click()
+    void waitForElement<HTMLTextAreaElement>('#xiaoan-question').then((textarea) => {
+      if (!textarea) return
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      if (setter) setter.call(textarea, question)
+      else textarea.value = question
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      textarea.focus()
+    })
+  })
+}
 
 export default function ReportsPage() {
   const [searchParams] = useSearchParams()
@@ -126,6 +163,18 @@ export default function ReportsPage() {
     const matched = batches.find((item) => item.before.id === focusRunId || item.after.id === focusRunId)
     if (matched && matched.key !== selectedBatchKey) setSelectedBatchKey(matched.key)
   }, [batches, focusRunId, selectedBatchKey])
+
+  useEffect(() => {
+    if (!selectedBatch) return
+    setXiaoAnContext({
+      page: '/reports',
+      agent_id: selectedBatch.after.agent_id || selectedBatch.before.agent_id,
+      run_id: selectedBatch.after.id || selectedBatch.before.id,
+      case_id: focusCaseId || null,
+      finding_id: null,
+      event_ids: focusEventId ? [focusEventId] : [],
+    })
+  }, [selectedBatch, focusCaseId, focusEventId])
 
   const activeSuiteId = selectedBatch?.before.suite_id ?? DEFAULT_P0_SUITE
   const cases = useAsync(() => selectedBatch ? api.listCases(activeSuiteId) : Promise.resolve([]), [activeSuiteId, Boolean(selectedBatch)])
@@ -288,6 +337,23 @@ export default function ReportsPage() {
     }
   }
 
+  function askXiaoAnDiagnoseReport() {
+    const targetRunId = selectedBatch?.after.id || selectedBatch?.before.id || effectiveRunId || null
+    const targetAgentId = selectedBatch?.after.agent_id || selectedBatch?.before.agent_id || null
+    setXiaoAnContext({
+      page: '/reports',
+      agent_id: targetAgentId,
+      run_id: targetRunId,
+      case_id: focusCaseId || null,
+      finding_id: null,
+      event_ids: focusEventId ? [focusEventId] : [],
+    })
+    const batchDesc = selectedBatch
+      ? `${selectedBatch.before.agent_version}（${selectedBatch.before.task_id}）与 ${selectedBatch.after.agent_version}（${selectedBatch.after.task_id}，${selectedBatch.mode === 'live_model' ? '真实模型实测' : '确定性沙盒基线'}）`
+      : '当前对照评测批次'
+    openXiaoAnWithPrompt(`请解读 ${batchDesc} 的双版本对照评测结果，总结关键安全指标变化，并指出仍需关注的风险用例或复测建议。`)
+  }
+
   return (
     <div className="reports-page">
       <header className="page-head">
@@ -301,6 +367,14 @@ export default function ReportsPage() {
               <i aria-hidden="true" />测试 Agent 模型 · {capabilities.state.data.real_agent_model || 'DeepSeek'}
             </span>
           )}
+          <button
+            type="button"
+            className="btn report-xiaoan-btn"
+            onClick={askXiaoAnDiagnoseReport}
+            data-testid="xiaoan-diagnose-report-btn"
+          >
+            <Sparkle size={16} weight="fill" aria-hidden="true" />让小安解读本次对照
+          </button>
           <Link className="btn" to="/runs">任务记录</Link>
           <Link className="btn" to="/agents?tab=live">单条测试</Link>
         </div>

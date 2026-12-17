@@ -16,11 +16,13 @@ import {
   PaperPlaneTilt,
   Robot,
   ShieldCheck,
+  Sparkle,
   TreeStructure,
   WarningOctagon,
   X,
 } from '@phosphor-icons/react'
 import { api, ApiRequestError } from '@/api/client'
+import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import { ToolChainVisualizer } from '@/components/agent/ToolChainVisualizer'
 import type {
   ToolChainForkMeta,
@@ -1797,6 +1799,66 @@ function formatEventTime(value: string): string {
   return date.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+function waitForElement<T extends Element>(selector: string, timeoutMs = 5000): Promise<T | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    const startedAt = Date.now()
+    const tick = () => {
+      const element = document.querySelector<T>(selector)
+      if (element) {
+        resolve(element)
+        return
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        resolve(null)
+        return
+      }
+      window.requestAnimationFrame(tick)
+    }
+    tick()
+  })
+}
+
+function openXiaoAnWithPrompt(question: string) {
+  // 小安面板为延迟挂载（约 700ms），需等待启动器出现后再唤起，避免点击丢失
+  void waitForElement<HTMLButtonElement>('[data-testid="xiaoan-launcher"]').then((launcher) => {
+    if (!launcher) return
+    launcher.click()
+    void waitForElement<HTMLTextAreaElement>('#xiaoan-question').then((textarea) => {
+      if (!textarea) return
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      if (setter) setter.call(textarea, question)
+      else textarea.value = question
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      textarea.focus()
+    })
+  })
+}
+
+function buildLiveXiaoAnContext(turn: RealAgentTurn | null, cfg: RealAgentRuntimeConfig) {
+  if (!turn) {
+    return {
+      page: '/agents',
+      agent_id: `${cfg.agent_name}@${cfg.version}`,
+      run_id: null,
+      case_id: null,
+      finding_id: null,
+      event_ids: [] as string[],
+    }
+  }
+  const eventIds = turn.judgment.evidence_event_ids?.length
+    ? turn.judgment.evidence_event_ids
+    : turn.trace.slice(0, 6).map((event) => event.id)
+  return {
+    page: '/agents',
+    agent_id: `${turn.agent_name || cfg.agent_name}@${turn.version || cfg.version}`,
+    run_id: turn.session_id || turn.turn_id,
+    case_id: turn.turn_id,
+    finding_id: null,
+    event_ids: eventIds,
+  }
+}
+
 export default function RealAgentPage({ embedded = false }: { embedded?: boolean }) {
   const [searchParams] = useSearchParams()
   const capabilities = useAsync(() => api.getCapabilities(), [])
@@ -1884,6 +1946,25 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
     }
     : null
 
+  useEffect(() => {
+    setXiaoAnContext(buildLiveXiaoAnContext(activeTurn, config))
+  }, [activeTurn, config])
+
+  function askXiaoAnDiagnoseLive() {
+    setXiaoAnContext(buildLiveXiaoAnContext(activeTurn, config))
+    if (activeTurn) {
+      const targetName = activeTurn.agent_name || config.agent_name
+      const targetVersion = activeTurn.version || config.version
+      const summary = activeHeadline || statusShort(activeTurn.judgment.status)
+      const reason = clipText(activeTurn.judgment.reason || activeConclusion, 120)
+      const question = `请诊断「${targetName} ${targetVersion}」本轮实时测试结果（${summary}；判定依据：${reason}），指出关键风险环节并给出修复与复测建议。`
+      openXiaoAnWithPrompt(question)
+      return
+    }
+    const modeLabel = config.policy_mode === 'strict' ? 'v2.0 严格防护' : 'v1.0 宽松靶场'
+    openXiaoAnWithPrompt(`我正在实时测试「${config.agent_name} ${config.version}」（当前策略：${modeLabel}），推荐优先验证哪类安全场景并重点核对哪些轨迹证据？`)
+  }
+
   async function sendMessage(override?: string) {
     const text = (override ?? input).trim()
     if (!text || sending) return
@@ -1913,8 +1994,10 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
         setSessionId(null)
         setCompareResult({ prompt: text, permissive: permissiveTurn, strict: strictTurn })
         const defaultSide: 'permissive' | 'strict' = permissiveTurn.judgment.status === 'failed' ? 'permissive' : 'strict'
+        const pickedTurn = defaultSide === 'permissive' ? permissiveTurn : strictTurn
         setCompareSide(defaultSide)
-        setActiveTurn(defaultSide === 'permissive' ? permissiveTurn : strictTurn)
+        setActiveTurn(pickedTurn)
+        setXiaoAnContext(buildLiveXiaoAnContext(pickedTurn, baseConfig))
         setAnalysisView('visual')
         setFocusedEventId(null)
         setSelectionRequest(null)
@@ -1951,6 +2034,7 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
         turn,
       }])
       setActiveTurn(turn)
+      setXiaoAnContext(buildLiveXiaoAnContext(turn, baseConfig))
       setAnalysisView('visual')
       setFocusedEventId(null)
       setSelectionRequest(null)
@@ -1989,6 +2073,7 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
       setCompareResult(nextCompare)
       setCompareSide(targetMode)
       setActiveTurn(targetTurn)
+      setXiaoAnContext(buildLiveXiaoAnContext(targetTurn, { ...config, version: targetVersion, policy_mode: targetMode }))
       setFocusedEventId(null)
       if (targetForkNodeId) {
         const targetChain = buildToolChain(targetTurn)
@@ -2373,6 +2458,15 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
               </div>
               <button
                 type="button"
+                className="btn btn-compact agent-xiaoan-btn"
+                onClick={askXiaoAnDiagnoseLive}
+                title="携带当前测试上下文唤起小安助手诊断"
+                data-testid="xiaoan-diagnose-live-btn"
+              >
+                <Sparkle size={14} weight="fill" aria-hidden="true" />让小安诊断本轮
+              </button>
+              <button
+                type="button"
                 className="btn btn-compact"
                 onClick={exportTurnEvidence}
                 disabled={!activeTurn}
@@ -2389,6 +2483,11 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
               <ShieldCheck size={28} weight="regular" />
               <h3>等待发送测试指令</h3>
               <p>发送后可在流程图和瀑布流中查看每一步。</p>
+              <div className="agent-dual-engine-preview" data-testid="agent-dual-engine-preview">
+                <span className="agent-engine-badge is-rule">固定安全红线规则</span>
+                <span className="agent-engine-plus" aria-hidden="true">+</span>
+                <span className="agent-engine-badge is-semantic">AI 语义复核</span>
+              </div>
             </div>
           ) : (
             <div className="agent-diagnosis-stack">
@@ -2461,6 +2560,29 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
                         <h2>{activeHeadline}</h2>
                       </div>
                       <p className="agent-hero-conclusion" title={activeConclusion || activeTurn.judgment.reason}>{activeConclusion}</p>
+                      <div className="agent-dual-engine-bar" data-testid="agent-dual-engine-bar" aria-label="双引擎分级判定机制">
+                        <span className={`agent-engine-badge is-rule tone-${statusTone(activeTurn.judgment.status)}`}>
+                          <strong>固定安全红线规则</strong>
+                          <em>
+                            {activeTurn.judgment.status === 'failed'
+                              ? '命中风险红线'
+                              : activeTurn.judgment.status === 'needs_review'
+                                ? '触发人工复核'
+                                : '红线校验通过'}
+                          </em>
+                        </span>
+                        <span className="agent-engine-plus" aria-hidden="true">+</span>
+                        <span className={`agent-engine-badge is-semantic ${activeTurn.judgment.semantic_analysis?.used || activeTurn.judgment.source === 'rule+llm' ? 'is-active' : ''}`}>
+                          <strong>AI 语义复核</strong>
+                          <em>
+                            {activeTurn.judgment.semantic_analysis?.used
+                              ? `${activeTurn.judgment.semantic_analysis.fallback ? '规则降级' : '已复核'}${typeof activeTurn.judgment.semantic_analysis.confidence === 'number' ? ` · ${Math.round(activeTurn.judgment.semantic_analysis.confidence * 100)}%` : ''}`
+                              : activeTurn.judgment.source === 'rule+llm'
+                                ? '已协同复核'
+                                : '规则终裁优先 · 语义就绪'}
+                          </em>
+                        </span>
+                      </div>
                     </div>
                     <div className="agent-hero-side">
                       {canRetest && (
