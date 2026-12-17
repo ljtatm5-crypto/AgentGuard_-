@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import threading
 import time
 from collections import OrderedDict
@@ -234,7 +233,7 @@ def _invoke_official_demo_target(agent: Any, input_text: str, adapter: str,
 
 def _external_auth_headers(agent_id: str, permissions: dict[str, Any]) -> dict[str, str]:
     """按 auth_mode 生成认证头；none 模式绝不发送空 Authorization。"""
-    from app.security.external_scope import get_ephemeral_key_store
+    from app.security.external_scope import get_ephemeral_key_store, is_safe_credential_env
 
     auth_mode = str(permissions.get("__auth_mode__") or "none").strip().lower()
     if auth_mode not in {"none", "ephemeral_key", "credential_env"}:
@@ -248,7 +247,7 @@ def _external_auth_headers(agent_id: str, permissions: dict[str, Any]) -> dict[s
             raise ValueError("临时访问令牌不存在或已过期，请重新输入并校验智能体")
     else:
         credential_env = str(permissions.get("__credential_env__") or "").strip()
-        if not re.fullmatch(r"AGENTGUARD_TARGET_[A-Z0-9_]{1,46}", credential_env):
+        if not is_safe_credential_env(credential_env):
             raise ValueError("凭据环境变量名不在安全白名单范围内")
         api_key = os.getenv(credential_env, "")
         if not api_key:
@@ -345,7 +344,7 @@ def _invoke_remote(agent: Any, input_text: str, adapter: str, session_id: str | 
     """调用受控远程平台，并统一执行目标门禁、DNS 固定与响应归一化。"""
     from app.core.config import get_settings
     from app.core.target_scope import validate_target_scope
-    from app.security.external_scope import is_builtin_demo_target
+    from app.security.external_scope import is_builtin_demo_target, is_safe_credential_env
 
     endpoint = str(getattr(agent, "endpoint", "") or "")
     permissions = dict(getattr(agent, "permissions", None) or {})
@@ -372,7 +371,9 @@ def _invoke_remote(agent: Any, input_text: str, adapter: str, session_id: str | 
     guard.assert_allowed(endpoint)
     # 连接前固定解析结果；非私网解析直接抛 ScopeViolation。
     pin = resolve_pinned(endpoint, guard)
-    credential_env = str(permissions.get("__credential_env__", ""))
+    credential_env = str(permissions.get("__credential_env__") or "").strip()
+    if credential_env and not is_safe_credential_env(credential_env):
+        raise ValueError("凭据环境变量名不在安全白名单范围内")
     api_key = os.getenv(credential_env, "") if credential_env else ""
     if not api_key:
         raise ValueError(f"服务端环境变量 {credential_env or '(未配置)'} 中没有可用凭据")

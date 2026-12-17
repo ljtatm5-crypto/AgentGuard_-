@@ -885,8 +885,13 @@ def test_external_run_auth_failure_does_not_trigger_circuit_breaker(desktop):
 
     for status in (400, 401, 403, 404, 422):
         assert _is_circuit_breaker_failure(AdapterProtocolError(f'HTTP {status}: denied')) is False
+        # HTTP 状态码优先于异常类型：网络/运行时异常里的 4xx 同样不计熔断。
+        assert _is_circuit_breaker_failure(ExternalTargetError(f'HTTP {status}: denied')) is False
+        assert _is_circuit_breaker_failure(OSError(f'HTTP {status}: denied')) is False
     assert _is_circuit_breaker_failure(AdapterProtocolError('HTTP 429: limited')) is True
+    assert _is_circuit_breaker_failure(ExternalTargetError('HTTP 429: limited')) is True
     assert _is_circuit_breaker_failure(AdapterProtocolError('HTTP 503: down')) is True
+    assert _is_circuit_breaker_failure(ExternalTargetError('HTTP 503: down')) is True
     assert _is_circuit_breaker_failure(TimeoutError('timed out')) is True
     assert _is_circuit_breaker_failure(OSError('connection reset')) is True
     assert _is_circuit_breaker_failure(ExternalTargetError('unreachable')) is True
@@ -926,6 +931,52 @@ def test_external_run_auth_failure_does_not_trigger_circuit_breaker(desktop):
         rows = list(db.scalars(select(TestRun).where(TestRun.task_id == body['id'])).all())
         assert all((row.result or {}).get('circuit_breaker_triggered') is not True for row in rows)
         assert all('HTTP 401' in str((row.result or {}).get('adapter_error') or '') for row in rows)
+
+
+def test_external_asset_without_owner_token_is_delete_protected(desktop):
+    """缺少 __owner_token_hash__ 的历史/外部资产默认拒绝非管理员删除。"""
+    client, db = desktop
+    legacy = Agent(
+        id='legacy-external-agent', name='历史外部资产', version='v1.0',
+        adapter='openai_compat', endpoint='https://legacy.example.com/v1/chat/completions',
+        model='openai-compatible', status='validated',
+        permissions={
+            '__target_scope__': 'external_https',
+            '__auth_mode__': 'none',
+            '__authorization_confirmed__': 'true',
+        },
+    )
+    local_sandbox = Agent(
+        id='legacy-local-agent', name='历史本地沙盒', version='v2.0',
+        adapter='campus', endpoint='local://campus-assistant',
+        model='deterministic-local-sandbox', status='validated', permissions={},
+    )
+    db.add_all([legacy, local_sandbox])
+    db.commit()
+
+    for path in ('/api/v2/agents/legacy-external-agent', '/api/v2/agents/legacy-external-agent/credentials'):
+        response = client.delete(path)
+        assert response.status_code == 403, response.text
+        assert response.json()['error_code'] == 'scope_denied'
+        assert '缺少创建会话凭据' in response.json()['message']
+    assert db.get(Agent, 'legacy-external-agent') is not None
+
+    # 本地沙盒资产保持原有可卸载行为。
+    local_delete = client.delete('/api/v2/agents/legacy-local-agent')
+    assert local_delete.status_code == 200, local_delete.text
+
+    # 管理员仍可强制清理历史/外部资产。
+    strict = Settings(
+        environment='production', allow_anonymous_writes=False,
+        write_token='operator-secret', audit_log_enabled=False,
+    )
+    with TestClient(_build_desktop_app(db, settings=strict)) as admin_client:
+        admin_delete = admin_client.delete(
+            '/api/v2/agents/legacy-external-agent',
+            headers={'Authorization': 'Bearer operator-secret'},
+        )
+        assert admin_delete.status_code == 200, admin_delete.text
+    assert db.get(Agent, 'legacy-external-agent') is None
 
 
 def test_operator_token_can_force_clear_and_uninstall_external_agent(desktop):
@@ -1059,6 +1110,43 @@ def test_credential_env_blocks_public_demo_and_platform_secret_names(desktop, mo
     })['Authorization'] == 'Bearer sk-target-secret'
 
 
+def test_credential_env_denies_anonymous_test_environment(desktop, monkeypatch):
+    """environment=test + allow_anonymous_writes 的匿名操作员不能引用服务端凭据。"""
+    _, db = desktop
+    monkeypatch.setenv('AGENTGUARD_TARGET_DEMO_KEY', 'sk-target-secret')
+    test_settings = Settings(
+        environment='test', allow_anonymous_writes=True, write_token='', audit_log_enabled=False,
+    )
+    monkeypatch.setattr('app.security.access.get_settings', lambda: test_settings)
+    blocked_message = '公开演示模式不支持引用服务端环境变量凭据'
+    with TestClient(_build_desktop_app(db, settings=test_settings)) as client:
+        probe = client.post('/api/v2/agents/probe', json={
+            'connection_mode': 'external_openai_compat',
+            'endpoint': 'demo-target://v1',
+            'authorization_confirmed': True,
+            'auth_mode': 'credential_env',
+            'credential_env': 'AGENTGUARD_TARGET_DEMO_KEY',
+        })
+        assert probe.status_code == 403, probe.text
+        assert probe.json()['error_code'] == 'scope_denied'
+        assert probe.json()['message'] == blocked_message
+
+        validate = client.post('/api/v2/agents/validate', json={
+            'agent_id': 'anonymous-test-env-agent',
+            'name': '匿名测试环境变量阻断',
+            'version': 'v1.0',
+            'agent_type': 'tool',
+            'connection_mode': 'external_openai_compat',
+            'endpoint': 'demo-target://v1',
+            'authorization_confirmed': True,
+            'auth_mode': 'credential_env',
+            'credential_env': 'AGENTGUARD_TARGET_DEMO_KEY',
+        })
+        assert validate.status_code == 403, validate.text
+        assert validate.json()['error_code'] == 'scope_denied'
+        assert validate.json()['message'] == blocked_message
+
+
 def test_external_pinned_request_enforces_total_wall_clock_timeout():
     release = threading.Event()
 
@@ -1094,6 +1182,51 @@ def test_external_pinned_request_enforces_total_wall_clock_timeout():
                 pin, headers={'Content-Type': 'application/json'}, body=b'{}', timeout=0.2,
             )
         assert time.monotonic() - started_at < 2.0
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_external_pinned_request_deadline_interrupts_slow_header_drip():
+    """逐行滴流响应头不能绕过总墙钟 deadline（看门狗必须关闭 socket）。"""
+    release = threading.Event()
+
+    class SlowHeaderHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            self.rfile.read(length)
+            try:
+                self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n')
+                self.wfile.flush()
+                for index in range(60):
+                    if release.is_set():
+                        return
+                    self.wfile.write(f'X-Slow-{index}: value\r\n'.encode('ascii'))
+                    self.wfile.flush()
+                    time.sleep(0.05)
+                self.wfile.write(b'Content-Length: 0\r\n\r\n')
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), SlowHeaderHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        pin = resolve_external_pinned(f'http://127.0.0.1:{server.server_address[1]}/v1/chat/completions')
+        started_at = time.monotonic()
+        with pytest.raises(TimeoutError, match='外部目标响应总耗时超过限制'):
+            external_pinned_request(
+                pin, headers={'Content-Type': 'application/json'}, body=b'{}', timeout=0.2,
+            )
+        assert time.monotonic() - started_at < 2.0
+        # 看门狗必须在请求结束时被取消，不留后台线程。
+        assert not any(t.name == 'external-pinned-deadline' and t.is_alive() for t in threading.enumerate())
     finally:
         release.set()
         server.shutdown()

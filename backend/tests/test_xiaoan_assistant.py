@@ -364,6 +364,42 @@ def test_workspace_snapshot_hides_private_records_from_anonymous_callers():
 
 
 
+def test_diagnosis_finding_focuses_only_events_from_finding_run():
+    engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        ensure_xiaoan_knowledge(db)
+        seed_evidence(db)
+        from app.services.xiaoan.evidence_service import diagnosis
+
+        finding = db.get(Finding, 'finding-xiaoan')
+        own_event = db.scalar(
+            select(TraceEvent).where(TraceEvent.run_id == finding.run_id, TraceEvent.type == 'tool_call')
+        )
+        assert own_event is not None
+        other_run = TestRun(
+            id='run-other', task_id='task-other', agent_id='agent-xiaoan', suite_id='suite-xiaoan',
+            case_id='case-xiaoan', agent_version='v1.0', status='failed',
+            result={'judge': {'status': 'failed', 'reason': '另一次运行'}},
+        )
+        db.add(other_run)
+        db.flush()
+        foreign_event = TraceEvent(
+            run_id=other_run.id, type='tool_call', tool='protected_write', output='跨运行事件',
+        )
+        db.add(foreign_event)
+        db.commit()
+
+        focused = diagnosis(db, finding_id=finding.id, focus_event_ids=[foreign_event.id, own_event.id])
+        assert focused['status'] == 'observed'
+        assert focused['finding']['evidence_event_ids'] == [own_event.id]
+        assert focused['evidence'][0]['event_ids'] == [own_event.id]
+
+        default = diagnosis(db, finding_id=finding.id)
+        assert default['finding'] is not None
+        assert default['evidence']
+
+
 def test_chat_context_event_ids_focuses_requested_trace_event():
     engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)

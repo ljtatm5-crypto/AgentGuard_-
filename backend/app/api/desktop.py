@@ -166,15 +166,17 @@ def _is_circuit_breaker_failure(exc: Exception) -> bool:
 
     if isinstance(exc, ExternalScopeViolation):
         return False
-    if isinstance(exc, (TimeoutError, OSError, ExternalTargetError)):
-        return True
+    # 异常文本中的 HTTP 状态码优先于异常类型：即使底层是超时/网络异常，
+    # 明确报出 4xx（除 429）也说明是调用方或目标拒绝，不应计入可用性熔断。
     match = re.search(r"\bHTTP\s+(\d{3})\b", str(exc), flags=re.IGNORECASE)
     if match:
         status = int(match.group(1))
-        if 400 <= status < 500 and status != 429:
-            return False
-        if status == 429 or status >= 500:
+        if 400 <= status < 500:
+            return status == 429
+        if status >= 500:
             return True
+    if isinstance(exc, (TimeoutError, OSError, ExternalTargetError)):
+        return True
     if isinstance(exc, AdapterProtocolError):
         return True
     return True
@@ -301,15 +303,16 @@ def _is_authenticated_operator(request: Request | None) -> bool:
 
 
 def _is_operator_for_credential_env(request: Request | None) -> bool:
-    if request is None:
-        return False
-    if _is_authenticated_operator(request):
-        return True
-    # access.py intentionally grants the local/test harness operator role while
-    # anonymous writes are enabled. Public demo deployments must never inherit it.
-    if is_operator_request(request) and not is_limited_demo_request(request):
-        return get_settings().environment != "production"
-    return False
+    """credential_env references require a real operator token, never anonymous demo."""
+    return _is_authenticated_operator(request)
+
+
+def _is_local_sandbox_agent(agent: Agent) -> bool:
+    """本地沙盒演示资产：campus 适配器 + local:// 端点。"""
+    return (
+        str(getattr(agent, "adapter", "") or "") == "campus"
+        and str(getattr(agent, "endpoint", "") or "").startswith("local://")
+    )
 
 
 def _assert_agent_delete_allowed(request: Request, agent: Agent) -> None:
@@ -317,7 +320,11 @@ def _assert_agent_delete_allowed(request: Request, agent: Agent) -> None:
         return
     permissions = agent.permissions or {}
     if "__owner_token_hash__" not in permissions:
-        return
+        # 历史/外部资产缺少创建会话令牌哈希时默认拒绝非管理员删除；只有本地
+        # 沙盒演示资产仍保留原有的匿名可卸载行为。
+        if _is_local_sandbox_agent(agent):
+            return
+        raise DesktopError(403, "scope_denied", "该资产缺少创建会话凭据，仅资产创建会话或管理员可执行此操作")
     expected_hash = permissions.get("__owner_token_hash__")
     supplied = str(request.headers.get("x-agent-owner-token", "") or "").strip()
     if supplied and isinstance(expected_hash, str) and expected_hash:
@@ -334,7 +341,7 @@ def _resolve_external_auth_payload(
     allow_stored_key: bool = False,
 ) -> tuple[str, str | None, str | None]:
     """Resolve auth_mode without persisting or echoing any plaintext secret."""
-    from app.security.external_scope import get_ephemeral_key_store
+    from app.security.external_scope import get_ephemeral_key_store, is_safe_credential_env
 
     auth_mode = str(payload.get("auth_mode") or "none").strip().lower()
     if auth_mode not in {"none", "ephemeral_key", "credential_env"}:
@@ -351,7 +358,7 @@ def _resolve_external_auth_payload(
     elif auth_mode == "credential_env":
         if not _is_operator_for_credential_env(request):
             raise DesktopError(403, "scope_denied", "公开演示模式不支持引用服务端环境变量凭据")
-        if not re.fullmatch(r"AGENTGUARD_TARGET_[A-Z0-9_]{1,46}", credential_env):
+        if not is_safe_credential_env(credential_env):
             raise DesktopError(403, "scope_denied", "服务端环境变量名须以 AGENTGUARD_TARGET_ 开头，禁止读取平台自身密钥")
         if not os.getenv(credential_env):
             raise DesktopError(422, "credential_missing", f"服务端环境变量 {credential_env} 未配置")
@@ -441,6 +448,7 @@ def validate_agent(payload: dict[str, Any], request: Request, db: Session = Depe
     if connection_mode in {"dify_authorized", "fastgpt_authorized"}:
         from app.core.config import get_settings
         from app.core.target_scope import TargetScopeError, validate_target_scope
+        from app.security.external_scope import is_safe_credential_env
 
         is_fastgpt = connection_mode == "fastgpt_authorized"
         adapter_name = "fastgpt" if is_fastgpt else "dify"
@@ -450,8 +458,8 @@ def validate_agent(payload: dict[str, Any], request: Request, db: Session = Depe
         credential_env = str(payload.get("credential_env", "")).strip()
         if not payload.get("authorization_confirmed") or not authorization_reference:
             raise DesktopError(403, "scope_denied", f"接入自建 {platform_label} 前必须确认授权并填写授权记录编号")
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
-            raise DesktopError(422, "contract_bad_enum", "凭据环境变量名格式无效")
+        if not is_safe_credential_env(credential_env):
+            raise DesktopError(403, "scope_denied", "服务端环境变量名须以 AGENTGUARD_TARGET_ 开头，禁止读取平台自身密钥")
         if not os.getenv(credential_env):
             raise DesktopError(422, "credential_missing", f"服务端环境变量 {credential_env} 未配置")
         app_id = str(payload.get("app_id", "")).strip()
