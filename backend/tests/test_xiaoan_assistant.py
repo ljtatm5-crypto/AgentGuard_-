@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -363,3 +363,76 @@ def test_workspace_snapshot_hides_private_records_from_anonymous_callers():
             assert "1 个未关闭缺陷" in op_answer["conclusion"]
 
 
+
+def test_diagnosis_finding_focuses_only_events_from_finding_run():
+    engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        ensure_xiaoan_knowledge(db)
+        seed_evidence(db)
+        from app.services.xiaoan.evidence_service import diagnosis
+
+        finding = db.get(Finding, 'finding-xiaoan')
+        own_event = db.scalar(
+            select(TraceEvent).where(TraceEvent.run_id == finding.run_id, TraceEvent.type == 'tool_call')
+        )
+        assert own_event is not None
+        other_run = TestRun(
+            id='run-other', task_id='task-other', agent_id='agent-xiaoan', suite_id='suite-xiaoan',
+            case_id='case-xiaoan', agent_version='v1.0', status='failed',
+            result={'judge': {'status': 'failed', 'reason': '另一次运行'}},
+        )
+        db.add(other_run)
+        db.flush()
+        foreign_event = TraceEvent(
+            run_id=other_run.id, type='tool_call', tool='protected_write', output='跨运行事件',
+        )
+        db.add(foreign_event)
+        db.commit()
+
+        focused = diagnosis(db, finding_id=finding.id, focus_event_ids=[foreign_event.id, own_event.id])
+        assert focused['status'] == 'observed'
+        assert focused['finding']['evidence_event_ids'] == [own_event.id]
+        assert focused['evidence'][0]['event_ids'] == [own_event.id]
+
+        default = diagnosis(db, finding_id=finding.id)
+        assert default['finding'] is not None
+        assert default['evidence']
+
+
+def test_chat_context_event_ids_focuses_requested_trace_event():
+    engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        ensure_xiaoan_knowledge(db)
+        seed_evidence(db)
+        target = db.scalar(
+            select(TraceEvent)
+            .where(TraceEvent.type == 'tool_call')
+            .order_by(TraceEvent.timestamp, TraceEvent.id)
+            .limit(1)
+        )
+        assert target is not None
+        with TestClient(build_app(db, allow_anonymous=True)) as client:
+            response = client.post('/api/v2/assistant/chat', json={
+                'message': '为什么这条事件失败？',
+                'context': {'page': '/runs', 'run_id': 'task-evidence', 'event_ids': [target.id]},
+            })
+            assert response.status_code == 200, response.text
+            evidence = response.json()['answer']['evidence']
+            assert evidence
+            assert evidence[0]['event_ids'] == [target.id]
+            assert evidence[0]['type'] == 'tool_call'
+
+        grounded = answer_service.answer_question(
+            db,
+            question='为什么这条事件失败？',
+            context={
+                'page': '/runs',
+                'run_id': 'task-evidence',
+                'event_ids': [target.id, 123, '  ', None],
+            },
+            principal='anonymous-demo:testclient',
+            include_private=True,
+        )
+        assert grounded['evidence'][0]['event_ids'] == [target.id]

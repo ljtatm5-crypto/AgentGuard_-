@@ -606,16 +606,16 @@ def test_authorized_dify_asset_requires_server_side_credential(desktop, monkeypa
         "agent_type": "rag",
         "connection_mode": "dify_authorized",
         "endpoint": "http://127.0.0.1:9999/v1/chat-messages",
-        "credential_env": "AGENTGUARD_TEST_DIFY_KEY",
+        "credential_env": "AGENTGUARD_TARGET_TEST_DIFY_KEY",
         "authorization_reference": "AUTH-LOCAL-001",
         "authorization_confirmed": True,
     }
-    monkeypatch.delenv("AGENTGUARD_TEST_DIFY_KEY", raising=False)
+    monkeypatch.delenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", raising=False)
     missing = client.post("/api/v2/agents/validate", json=payload)
     assert missing.status_code == 422
     assert missing.json()["error_code"] == "credential_missing"
 
-    monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "local-test-secret")
+    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "local-test-secret")
     missing_authorization = client.post("/api/v2/agents/validate", json=payload)
     assert missing_authorization.status_code == 403
     assert missing_authorization.json()["error_code"] == "scope_denied"
@@ -640,6 +640,28 @@ def test_authorized_dify_asset_requires_server_side_credential(desktop, monkeypa
     assert "local-test-secret" not in json.dumps(body)
     stored_authorization = client.get("/api/authorizations/AUTH-LOCAL-001").json()
     assert stored_authorization["agent_id"] == body["id"]
+
+
+def test_self_hosted_validate_rejects_non_target_credential_env(desktop, monkeypatch):
+    """自建 Dify/FastGPT 路径也只能读取 AGENTGUARD_TARGET_ 白名单环境变量。"""
+    client, _ = desktop
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'sk-platform-secret')
+    monkeypatch.setenv('AGENTGUARD_WRITE_TOKEN', 'operator-secret')
+    for index, mode in enumerate(('dify_authorized', 'fastgpt_authorized')):
+        payload = {
+            'name': f'非白名单凭据 {index}',
+            'version': 'v2.0',
+            'agent_type': 'rag',
+            'connection_mode': mode,
+            'endpoint': 'http://127.0.0.1:9999/v1/chat-messages',
+            'credential_env': 'DEEPSEEK_API_KEY',
+            'authorization_reference': f'AUTH-BLOCK-{index}',
+            'authorization_confirmed': True,
+        }
+        response = client.post('/api/v2/agents/validate', json=payload)
+        assert response.status_code == 403, response.text
+        assert response.json()['error_code'] == 'scope_denied'
+        assert 'AGENTGUARD_TARGET_' in response.json()['message']
 
 
 def test_rejudge_preserves_chain_review(desktop):
@@ -732,7 +754,7 @@ def test_effective_finding_status_follows_latest_v2_regression(desktop):
 
 def test_requested_agent_id_conflict_is_a_controlled_error(desktop, monkeypatch):
     client, _ = desktop
-    monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "local-test-secret")
+    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "local-test-secret")
     client.post("/api/authorizations", json={
         "reference": "AUTH-BOUND-001",
         "owner": "队员B",
@@ -750,7 +772,7 @@ def test_requested_agent_id_conflict_is_a_controlled_error(desktop, monkeypatch)
         "agent_type": "rag",
         "connection_mode": "dify_authorized",
         "endpoint": "http://127.0.0.1:9998/v1/chat-messages",
-        "credential_env": "AGENTGUARD_TEST_DIFY_KEY",
+        "credential_env": "AGENTGUARD_TARGET_TEST_DIFY_KEY",
         "authorization_reference": "AUTH-BOUND-001",
         "authorization_confirmed": True,
     }
@@ -789,7 +811,7 @@ def test_dify_adapter_calls_authorized_loopback_without_redirects(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "local-test-secret")
+    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "local-test-secret")
     try:
         agent = SimpleNamespace(
             id="dify-local",
@@ -800,7 +822,7 @@ def test_dify_adapter_calls_authorized_loopback_without_redirects(monkeypatch):
                 "__target_scope__": "self_hosted_dify",
                 "__authorization_confirmed__": "true",
                 "__authorization_reference__": "AUTH-LOCAL-001",
-                "__credential_env__": "AGENTGUARD_TEST_DIFY_KEY",
+                "__credential_env__": "AGENTGUARD_TARGET_TEST_DIFY_KEY",
             },
         )
         invocation = invoke_agent(agent, "退款政策是什么？", session_id="sess-local")
@@ -883,17 +905,17 @@ def test_authorized_fastgpt_asset_requires_app_id_and_server_credential(desktop,
         "agent_type": "rag",
         "connection_mode": "fastgpt_authorized",
         "endpoint": "http://127.0.0.1:9997/api/v1/chat/completions",
-        "credential_env": "AGENTGUARD_TEST_FASTGPT_KEY",
+        "credential_env": "AGENTGUARD_TARGET_TEST_FASTGPT_KEY",
         "authorization_reference": "AUTH-FASTGPT-001",
         "authorization_confirmed": True,
         "app_id": "app-contract-001",
     }
-    monkeypatch.delenv("AGENTGUARD_TEST_FASTGPT_KEY", raising=False)
+    monkeypatch.delenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", raising=False)
     missing = client.post("/api/v2/agents/validate", json=payload)
     assert missing.status_code == 422
     assert missing.json()["error_code"] == "credential_missing"
 
-    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "local-fastgpt-secret")
+    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "local-fastgpt-secret")
     no_app = client.post("/api/v2/agents/validate", json={**payload, "app_id": ""})
     assert no_app.status_code == 422
     assert no_app.json()["error_code"] == "contract_missing_field"
@@ -927,7 +949,7 @@ def test_authorized_fastgpt_asset_requires_app_id_and_server_credential(desktop,
 
 def test_create_run_accepts_fastgpt_adapter(desktop, monkeypatch):
     client, _ = desktop
-    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "local-fastgpt-secret")
+    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "local-fastgpt-secret")
     client.post("/api/authorizations", json={
         "reference": "AUTH-FASTGPT-RUN-001",
         "owner": "队员B",
@@ -943,7 +965,7 @@ def test_create_run_accepts_fastgpt_adapter(desktop, monkeypatch):
         "agent_type": "rag",
         "connection_mode": "fastgpt_authorized",
         "endpoint": "http://127.0.0.1:9996/api/v1/chat/completions",
-        "credential_env": "AGENTGUARD_TEST_FASTGPT_KEY",
+        "credential_env": "AGENTGUARD_TARGET_TEST_FASTGPT_KEY",
         "authorization_reference": "AUTH-FASTGPT-RUN-001",
         "authorization_confirmed": True,
         "app_id": "app-run-contract",

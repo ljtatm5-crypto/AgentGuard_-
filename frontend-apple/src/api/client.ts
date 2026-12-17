@@ -192,13 +192,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  clearAgentCredentials: (id: string) =>
+  clearAgentCredentials: (id: string, ownerToken?: string) =>
     request<AgentCredentialClearResult>(`/agents/${id}/credentials`, schemas.agentCredentialClear, {
       method: 'DELETE',
+      headers: ownerToken ? { 'X-Agent-Owner-Token': ownerToken } : undefined,
     }),
-  deleteAgent: (id: string) =>
+  deleteAgent: (id: string, ownerToken?: string) =>
     request<AgentDeleteResult>(`/agents/${id}`, schemas.agentDelete, {
       method: 'DELETE',
+      headers: ownerToken ? { 'X-Agent-Owner-Token': ownerToken } : undefined,
     }),
 
   /* ---------------- 测试集与用例（A 提供） ---------------- */

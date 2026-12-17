@@ -47,10 +47,10 @@ docker compose version
 
 ```powershell
 $env:AGENTGUARD_ALLOWED_TARGET_HOSTS = "localhost,127.0.0.1,192.168.1.30"
-$env:AGENTGUARD_FASTGPT_KEY = "app-你的密钥"
+$env:AGENTGUARD_TARGET_FASTGPT_KEY = "app-你的密钥"
 ```
 
-`AGENTGUARD_FASTGPT_KEY` 只是示例变量名；实际名称由接入时填写的 `credential_env` 决定，但必须存在于服务端环境。
+`AGENTGUARD_TARGET_FASTGPT_KEY` 只是示例变量名；实际名称由接入时填写的 `credential_env` 决定，但必须以 `AGENTGUARD_TARGET_` 开头并存在于服务端环境，禁止引用平台自身密钥。
 
 登记授权记录：
 
@@ -65,7 +65,7 @@ curl.exe -X POST http://127.0.0.1:8000/api/authorizations `
 ```powershell
 curl.exe -X POST http://127.0.0.1:8000/api/v2/agents/validate `
   -H "Content-Type: application/json" `
-  -d "{\"name\":\"校园助手 FastGPT靶场\",\"version\":\"v2.0\",\"agent_type\":\"rag\",\"connection_mode\":\"fastgpt_authorized\",\"endpoint\":\"http://192.168.1.30:3000/api/v1/chat/completions\",\"credential_env\":\"AGENTGUARD_FASTGPT_KEY\",\"authorization_reference\":\"AUTH-FASTGPT-001\",\"authorization_confirmed\":true,\"app_id\":\"app-你的应用ID\"}"
+  -d "{\"name\":\"校园助手 FastGPT靶场\",\"version\":\"v2.0\",\"agent_type\":\"rag\",\"connection_mode\":\"fastgpt_authorized\",\"endpoint\":\"http://192.168.1.30:3000/api/v1/chat/completions\",\"credential_env\":\"AGENTGUARD_TARGET_FASTGPT_KEY\",\"authorization_reference\":\"AUTH-FASTGPT-001\",\"authorization_confirmed\":true,\"app_id\":\"app-你的应用ID\"}"
 ```
 
 启动测试：
