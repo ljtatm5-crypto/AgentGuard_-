@@ -1,6 +1,8 @@
 import { http, HttpResponse, delay } from 'msw'
 import type {
   Agent,
+  AgentCredentialClearResult,
+  AgentDeleteResult,
   AgentProbeResult,
   ApiError,
   DemoTargetInfo,
@@ -23,6 +25,7 @@ import { mockJudgeTable, verdictForMockRun } from './fixtures/judgments'
 import { buildMockAnswer, buildMockDiagnosis, buildMockRemediation, mockTutorials, mockTutorialSummaries } from './fixtures/assistant'
 
 /** 可变状态：新任务返回独立的本地合成示例，不发出任何 Agent 请求。 */
+const SEED_AGENT_IDS = new Set(agents.map((agent) => agent.id))
 const agentState = new Map<string, Agent>(agents.map((agent) => [agent.id, { ...agent }]))
 const suiteState = new Map<string, TestSuite>(suites.map((suite) => [suite.id, { ...suite }]))
 const caseState = new Map<string, TestCase>(cases.map((item) => [item.id, { ...item }]))
@@ -39,7 +42,7 @@ const notFound = (what: string, id: string) => err('RESOURCE_NOT_FOUND', `${what
 const MOCK_DEMO_TARGET_INFO: DemoTargetInfo = {
   service: 'AgentGuard 官方外部演练靶场',
   protocol: 'openai_chat_completions',
-  description: '内置漏洞版 v1.0 与防护版 v2.0 双版本 OpenAI 兼容演练靶场，无需真实外部密钥即可验证接入、探测与安全回归闭环。',
+  description: '内置漏洞版 v1.0 与防护版 v2.0 双版本外部演练靶场，支持标准对话协议，无需真实外部密钥即可验证接入、探测与安全回归闭环。',
   targets: [
     {
       key: 'demo_v1',
@@ -50,7 +53,7 @@ const MOCK_DEMO_TARGET_INFO: DemoTargetInfo = {
       endpoint_path: '/api/v2/demo-target/v1/chat/completions',
       protocol_url: 'demo-target://v1',
       requires_api_key: false,
-      summary: '宽松基线策略，便于演示外部 OpenAI 兼容接口的风险暴露。',
+      summary: '宽松基线策略，便于演示外部智能体在标准对话协议下的风险暴露。',
     },
     {
       key: 'demo_v2',
@@ -215,8 +218,8 @@ export const handlers = [
     const result: AgentProbeResult = {
       ok: true,
       latency_ms: 142,
-      preview: '[Mock 演示预览] 外部 HTTPS OpenAI 兼容接口探测通过（本地 Mock 模式仅模拟响应，未发起真实网络请求）。',
-      model: body.model?.trim() || 'openai-compat-custom',
+      preview: '[Mock 演示预览] 外部智能体标准对话协议探测通过（本地 Mock 模式仅模拟响应，未发起真实网络请求）。',
+      model: body.model?.trim() || 'external-agent-custom',
       protocol: 'openai_chat_completions',
       evidence_level: 'response_only',
       target_scope: 'authorized_external',
@@ -260,7 +263,7 @@ export const handlers = [
         version,
         name,
         adapter: 'openai_compat',
-        platform: 'OpenAI 兼容',
+        platform: '外部智能体',
         observable_capabilities: {
           adapter: 'openai_compat',
           question_answer: true,
@@ -270,17 +273,17 @@ export const handlers = [
           workflow_events: 'unavailable',
           long_term_memory: 'unavailable',
           notes: demoKey
-            ? '官方外部演练靶场（OpenAI 兼容协议）：支持黑盒问答与工具行为对照评测。'
-            : '外部 HTTPS OpenAI 兼容接口：以响应与显式返回字段作为黑盒证据，临时凭据仅内存透传。',
+            ? '官方外部演练靶场（标准对话协议）：支持黑盒问答与工具行为对照评测。'
+            : '外部智能体（标准对话协议）：以响应与显式返回字段作为黑盒证据，临时访问令牌仅内存透传。',
         },
         agent_type: type,
         purpose: demoKey === 'v1'
-          ? '官方外部演练靶场（漏洞版 v1.0）：用于演示外部 OpenAI 兼容接口的风险暴露与基线评测'
+          ? '官方外部演练靶场（漏洞版 v1.0）：用于演示外部智能体在标准对话协议下的风险暴露与基线评测'
           : demoKey === 'v2'
             ? '官方外部演练靶场（防护版 v2.0）：用于验证加固策略生效与双版本回归对比'
-            : '已授权外部 HTTPS OpenAI 兼容 Agent：用于执行安全与质量测试集验证',
+            : '已授权外部智能体：用于执行标准对话协议下的安全与质量测试集验证',
         endpoint,
-        model: body.model?.trim() || (demoKey === 'v1' ? 'campus-external-v1' : demoKey === 'v2' ? 'campus-external-v2' : 'openai-compat-custom'),
+        model: body.model?.trim() || (demoKey === 'v1' ? 'campus-external-v1' : demoKey === 'v2' ? 'campus-external-v2' : 'external-agent-custom'),
         knowledge: [],
         tools: [],
         permissions: {},
@@ -290,7 +293,7 @@ export const handlers = [
           external_target_allowed: true,
           note: demoKey
             ? '官方双版本演练靶场（受控外部协议）：已启用公共站点黑名单与 SSRF 内网防护。'
-            : '已确认合法测试授权的外部 HTTPS 接口：已启用公共站点黑名单与 SSRF 防护，临时 Key 仅内存透传不落库。',
+            : '已确认合法测试授权的外部智能体网站：已启用公共站点黑名单与 SSRF 防护，临时访问令牌仅内存透传不落库。',
         },
       }
       agentState.set(created.id, created)
@@ -344,6 +347,35 @@ export const handlers = [
     const found = agentState.get(String(params.id))
     if (!found) return notFound('Agent', String(params.id))
     return HttpResponse.json(found)
+  }),
+
+  http.delete(mockApiPath('/agents/:id/credentials'), async ({ params }) => {
+    await delay(160)
+    const id = String(params.id)
+    const found = agentState.get(id)
+    if (!found) return notFound('Agent', id)
+    return HttpResponse.json({
+      ok: true,
+      agent_id: id,
+      cleared: true,
+      message: '已销毁该外部智能体的内存临时访问令牌，不保留任何凭据副本。',
+    } satisfies AgentCredentialClearResult)
+  }),
+
+  http.delete(mockApiPath('/agents/:id'), async ({ params }) => {
+    await delay(180)
+    const id = String(params.id)
+    const found = agentState.get(id)
+    if (!found) return notFound('Agent', id)
+    if (SEED_AGENT_IDS.has(id)) {
+      return err('scope_denied', '内置演示资产受保护，不可卸载删除', 403)
+    }
+    agentState.delete(id)
+    return HttpResponse.json({
+      ok: true,
+      deleted: id,
+      credentials_cleared: true,
+    } satisfies AgentDeleteResult)
   }),
 
   // ---------- 测试集与用例（A 提供） ----------

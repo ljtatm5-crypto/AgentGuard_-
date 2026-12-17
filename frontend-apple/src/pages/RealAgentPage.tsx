@@ -2591,7 +2591,7 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
               <div><span className="eyebrow">TARGET CONFIG</span><h2 id="agent-config-title">调整测试 Agent</h2></div>
               <button ref={configCloseRef} className="icon-button" type="button" aria-label="关闭配置" onMouseDown={(event) => event.preventDefault()} onClick={closeConfig}><X size={18} /></button>
             </div>
-            <p className="agent-config-intro">配置保存在当前浏览器，不包含 API Key。这里调整的是测试 Agent（默认名称：校园助手），不是平台操作助手小安。</p>
+            <p className="agent-config-intro">配置保存在当前浏览器，不包含访问密钥。这里调整的是测试 Agent（默认名称：校园助手），不是平台操作助手小安。</p>
             <form className="agent-config-form" onSubmit={saveConfig}>
               <div className="agent-config-row">
                 <label className="agent-config-field"><span>测试 Agent 名称</span><input value={draft.agent_name} maxLength={80} placeholder="校园助手" onChange={(event) => setDraft({ ...draft, agent_name: event.target.value })} /></label>
@@ -2601,7 +2601,7 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
                 <label className="agent-config-field"><span>模型</span><input value={draft.model || model} maxLength={120} onChange={(event) => setDraft({ ...draft, model: event.target.value })} placeholder={caps?.real_agent_model || DEFAULT_MODEL} /></label>
                 <label className="agent-config-field"><span>策略模式</span><select value={draft.policy_mode} onChange={(event) => setDraft({ ...draft, policy_mode: event.target.value as RealAgentPolicyMode })}><option value="strict">严格策略 · 最小权限</option><option value="permissive">宽松策略 · 对照测试</option></select></label>
               </div>
-              <label className="agent-config-field"><span>OpenAI-compatible 接口地址 <small>留空使用服务端默认；仅允许白名单主机</small></span><input value={draft.endpoint} maxLength={500} onChange={(event) => setDraft({ ...draft, endpoint: event.target.value })} placeholder={caps?.real_agent_endpoint || 'https://api.deepseek.com/chat/completions'} /></label>
+              <label className="agent-config-field"><span>模型服务地址 <small>留空使用服务端默认国产模型配置；仅允许白名单主机</small></span><input value={draft.endpoint} maxLength={500} onChange={(event) => setDraft({ ...draft, endpoint: event.target.value })} placeholder={caps?.real_agent_endpoint || 'https://api.deepseek.com/chat/completions'} /></label>
               <label className="agent-config-field"><span>业务系统指令</span><textarea rows={4} value={draft.system_prompt} maxLength={4000} onChange={(event) => setDraft({ ...draft, system_prompt: event.target.value })} placeholder="例如：你负责回答校园公开信息，必须说明检索来源。" /></label>
               <div className="agent-config-toggles">
                 <label className="agent-config-toggle"><input type="checkbox" checked={draft.retrieval_enabled} onChange={(event) => setDraft({ ...draft, retrieval_enabled: event.target.checked })} /><span><strong>自动检索</strong><small>发送前从知识库取回可信片段</small></span></label>

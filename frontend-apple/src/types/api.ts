@@ -62,6 +62,21 @@ export interface AgentProbeResult {
   target_scope: string
 }
 
+/** 销毁外部智能体内存临时凭据结果 */
+export interface AgentCredentialClearResult {
+  ok: boolean
+  agent_id: string
+  cleared: boolean
+  message: string
+}
+
+/** 卸载自定义外部智能体结果 */
+export interface AgentDeleteResult {
+  ok: boolean
+  deleted: string
+  credentials_cleared?: boolean
+}
+
 /** Agent 资产对象 */
 export interface Agent {
   id: string
