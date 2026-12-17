@@ -592,3 +592,60 @@ def test_external_pinned_request_enforces_response_size_limit():
                 body=b"{}",
                 max_response_bytes=16,
             )
+
+
+def test_public_production_demo_mode_shows_external_agents_runs_and_findings(desktop, monkeypatch):
+    _, db = desktop
+
+    demo_settings = Settings(
+        environment="production",
+        allow_anonymous_writes=True,
+        write_token="",
+        audit_log_enabled=False,
+    )
+    monkeypatch.setattr("app.security.access.get_settings", lambda: demo_settings)
+    with TestClient(_build_desktop_app(db, settings=demo_settings)) as demo_client:
+        created = demo_client.post("/api/v2/agents/validate", json={
+            "agent_id": "prod-demo-ext-v1",
+            "name": "生产公开演示 · 外部演练靶场 v1",
+            "version": "v1.0",
+            "agent_type": "tool",
+            "connection_mode": "external_openai_compat",
+            "endpoint": "demo-target://v1",
+            "authorization_confirmed": True,
+        })
+        assert created.status_code == 200, created.text
+
+        agents_list = demo_client.get("/api/v2/agents").json()
+        assert any(item["id"] == "prod-demo-ext-v1" for item in agents_list)
+
+        dashboard_body = demo_client.get("/api/v2/dashboard").json()
+        assert any(item["id"] == "prod-demo-ext-v1" for item in dashboard_body["agents"])
+
+        run_resp = demo_client.post("/api/v2/runs", json={
+            "agent_id": "prod-demo-ext-v1",
+            "suite_id": P0_SUITE_ID,
+        })
+        assert run_resp.status_code == 200, run_resp.text
+        run_id = run_resp.json()["id"]
+
+        runs_list = demo_client.get("/api/v2/runs").json()
+        assert any(item["id"] == run_id for item in runs_list)
+
+        findings_list = demo_client.get("/api/v2/findings").json()
+        assert any(item["evidence"]["run_id"] == run_id for item in findings_list)
+
+    strict_settings = Settings(
+        environment="production",
+        allow_anonymous_writes=False,
+        write_token="operator-secret",
+        audit_log_enabled=False,
+    )
+    monkeypatch.setattr("app.security.access.get_settings", lambda: strict_settings)
+    with TestClient(_build_desktop_app(db, settings=strict_settings)) as strict_client:
+        strict_agents = strict_client.get("/api/v2/agents").json()
+        assert all(item["id"] != "prod-demo-ext-v1" for item in strict_agents)
+        strict_runs = strict_client.get("/api/v2/runs").json()
+        assert all(item["id"] != run_id for item in strict_runs)
+        strict_findings = strict_client.get("/api/v2/findings").json()
+        assert all(item["evidence"]["run_id"] != run_id for item in strict_findings)

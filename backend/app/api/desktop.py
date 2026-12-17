@@ -157,11 +157,29 @@ def suite_cases(db: Session, suite: TestSuite) -> list[TestCase]:
     return sorted(rows, key=lambda row: (order.get(row.id, len(order)), row.id))
 
 
+def _is_public_demo_external_agent(agent: Agent) -> bool:
+    return agent.adapter in {"openai", "openai_compat"} and (agent.permissions or {}).get("__target_scope__") in {
+        "official_demo_target",
+        "external_https",
+    }
+
+
+def _demo_visible_run_filter():
+    external_agent_ids = select(Agent.id).where(Agent.adapter.in_(("openai", "openai_compat")))
+    return or_(
+        and_(TestRun.agent_id.in_(SEED_AGENT_IDS.values()), TestRun.suite_id == P0_SUITE_ID),
+        TestRun.agent_id.in_(external_agent_ids),
+    )
+
+
 @router.get("/agents")
 def agents(request: Request, db: Session = Depends(get_db)):
     rows = list(db.scalars(select(Agent).order_by(Agent.created_at.desc())).all())
     if not is_operator_request(request):
-        rows = [agent for agent in rows if agent.id in SEED_AGENT_IDS.values()]
+        if is_limited_demo_request(request):
+            rows = [agent for agent in rows if agent.id in SEED_AGENT_IDS.values() or _is_public_demo_external_agent(agent)]
+        else:
+            rows = [agent for agent in rows if agent.id in SEED_AGENT_IDS.values()]
     rows.sort(key=lambda a: a.id != "desktop-campus-v2")
     return [agent_view(a) for a in rows]
 
@@ -1231,9 +1249,10 @@ def runs(request: Request, db: Session = Depends(get_db)):
         .order_by(TestRun.created_at.desc(), TestRun.id)
     )
     if not is_operator_request(request):
-        query = query.where(TestRun.agent_id.in_(SEED_AGENT_IDS.values()))
         if is_limited_demo_request(request):
-            query = query.where(TestRun.suite_id == P0_SUITE_ID)
+            query = query.where(_demo_visible_run_filter())
+        else:
+            query = query.where(TestRun.agent_id.in_(SEED_AGENT_IDS.values()))
 
     grouped = defaultdict(list)
     suites = {}
@@ -1865,9 +1884,10 @@ def findings(request: Request, db: Session = Depends(get_db), summary: bool = Fa
         .order_by(Finding.created_at.desc())
     )
     if not operator:
-        query = query.where(TestRun.agent_id.in_(SEED_AGENT_IDS.values()))
         if is_limited_demo_request(request):
-            query = query.where(TestRun.suite_id == P0_SUITE_ID)
+            query = query.where(_demo_visible_run_filter())
+        else:
+            query = query.where(TestRun.agent_id.in_(SEED_AGENT_IDS.values()))
 
     rows = db.execute(query).all()
     events_by_run = defaultdict(list)
@@ -1926,9 +1946,12 @@ def review_chain_node(finding_id: str, node_id: str, payload: ChainReviewIn,
 def dashboard(request: Request, db: Session = Depends(get_db)):
     """Return the overview payload in one request so the first paint does not fan out."""
     operator = is_operator_request(request)
+    limited_demo = not operator and is_limited_demo_request(request)
     agent_ids = None if operator else set(SEED_AGENT_IDS.values())
     agent_rows = list(db.scalars(select(Agent).order_by(Agent.created_at.desc())).all())
-    if agent_ids is not None:
+    if limited_demo:
+        agent_rows = [agent for agent in agent_rows if agent.id in SEED_AGENT_IDS.values() or _is_public_demo_external_agent(agent)]
+    elif agent_ids is not None:
         agent_rows = [agent for agent in agent_rows if agent.id in agent_ids]
     agent_rows.sort(key=lambda agent: agent.id != "desktop-campus-v2")
 
@@ -1937,10 +1960,10 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         .join(TestRun, TestRun.id == Finding.run_id)
         .order_by(Finding.created_at.desc())
     )
-    if agent_ids is not None:
+    if limited_demo:
+        finding_query = finding_query.where(_demo_visible_run_filter())
+    elif agent_ids is not None:
         finding_query = finding_query.where(TestRun.agent_id.in_(agent_ids))
-        if is_limited_demo_request(request):
-            finding_query = finding_query.where(TestRun.suite_id == P0_SUITE_ID)
 
     return {
         "agents": [agent_view(agent) for agent in agent_rows],
