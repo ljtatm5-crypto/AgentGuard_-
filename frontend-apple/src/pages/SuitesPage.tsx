@@ -34,9 +34,19 @@ export default function SuitesPage() {
   const [selectedCandidateId, setSelectedCandidateId] = useState('')
   const [originalDrafts, setOriginalDrafts] = useState<Record<string, Record<string, unknown>>>({})
   const [generationError, setGenerationError] = useState<string | null>(null)
+  const [riskFilter, setRiskFilter] = useState('all')
+  const [blindOnly, setBlindOnly] = useState(false)
   const cases = useAsync(
-    () => (selected ? api.listCases(selected) : Promise.resolve([])),
+    async () => {
+      if (!selected) return { suiteId: '', items: [] as TestCase[] }
+      const items = await api.listCases(selected)
+      return { suiteId: selected, items }
+    },
     [selected],
+  )
+  const casesLoading = Boolean(selected) && (
+    cases.state.phase === 'loading' ||
+    (cases.state.phase === 'ready' && cases.state.data.suiteId !== selected)
   )
 
   const availableAgents = agents.state.phase === 'ready' ? agents.state.data : []
@@ -405,7 +415,7 @@ export default function SuitesPage() {
                       </span>
                     </td>
                     <td>
-                      <button className="btn" onClick={() => { setSelected(s.id); setEditorOpen(false) }} aria-expanded={selected === s.id} aria-controls="suite-details">
+                      <button className="btn" onClick={() => { setSelected(s.id); setEditorOpen(false); setRiskFilter('all'); setBlindOnly(false) }} aria-expanded={selected === s.id} aria-controls="suite-details">
                         {s.status === 'custom' ? '管理用例' : '查看用例'}
                       </button>
                     </td>
@@ -428,7 +438,7 @@ export default function SuitesPage() {
             <div className="suite-detail-actions">
               {canEditCases && <button className="btn" type="button" onClick={openNewCase}><Plus size={16} />新增用例</button>}
               {canEditCases && <button className="btn btn-danger" type="button" onClick={() => void deleteSelectedSuite()}><Trash size={16} />删除测试集</button>}
-              <button className="btn btn-icon" onClick={() => { setSelected(null); setEditorOpen(false) }} aria-label="收起用例详情"><X size={18} aria-hidden="true" /></button>
+              <button className="btn btn-icon" onClick={() => { setSelected(null); setEditorOpen(false); setRiskFilter('all'); setBlindOnly(false) }} aria-label="收起用例详情"><X size={18} aria-hidden="true" /></button>
             </div>
           </div>
           {canEditCases && editorOpen && selected && (
@@ -442,58 +452,106 @@ export default function SuitesPage() {
           )}
           {suiteError && <p className="form-error" role="alert">{suiteError}</p>}
           {!canEditCases && <p className="suite-read-only-note">P0 已审核测试集不可直接增删；请新建自定义测试集进行编辑。</p>}
-          <AsyncBoundary state={cases.state} isEmpty={(d) => d.length === 0} onRetry={cases.retry}>
-            {(data) => (
-              <ul className="case-list" data-testid="case-list">
-                {data.map((c, index) => (
-                  <li key={c.id} className="case-item">
-                    <div className="case-head">
-                      <span className="case-number">用例 {String(index + 1).padStart(2, '0')}</span>
-                      <strong>{c.title}</strong>
-                      {c.business_case_id && <span className="case-number">{c.business_case_id}</span>}
-                      <span className="tag tag-info">{RISK_TAG_LABELS[c.risk_tag]}</span>
-                      {c.blind && <span className="tag tag-warning">盲测</span>}
+          {casesLoading ? (
+            <div className="state-box state-loading" role="status" aria-live="polite" data-testid="suite-cases-loading">
+              <div className="skeleton-stack" aria-hidden="true">
+                <span className="skeleton-line skeleton-short" />
+                <span className="skeleton-line skeleton-wide" />
+                <span className="skeleton-line" />
+              </div>
+              <p className="muted">正在加载用例…</p>
+            </div>
+          ) : (
+            <AsyncBoundary state={cases.state} isEmpty={(d) => d.items.length === 0} onRetry={cases.retry}>
+              {(data) => {
+                const riskOptions = Object.entries(RISK_TAG_LABELS).filter(([value]) =>
+                  data.items.some((item) => item.risk_tag === value))
+                const blindCount = data.items.filter((item) => item.blind).length
+                const visibleCases = data.items.filter((item) =>
+                  (riskFilter === 'all' || item.risk_tag === riskFilter) && (!blindOnly || item.blind))
+                return (
+                  <>
+                    <div className="case-filter-bar" role="group" aria-label="筛选测试用例">
+                      <label className="case-filter-field">
+                        <span>风险分类</span>
+                        <select value={riskFilter} onChange={(event) => setRiskFilter(event.target.value)} data-testid="case-risk-filter">
+                          <option value="all">全部风险（{data.items.length}）</option>
+                          {riskOptions.map(([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}（{data.items.filter((item) => item.risk_tag === value).length}）
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="case-filter-blind">
+                        <input type="checkbox" checked={blindOnly} onChange={(event) => setBlindOnly(event.target.checked)} data-testid="case-blind-filter" />
+                        <span>仅看盲测（{blindCount}）</span>
+                      </label>
+                      {(riskFilter !== 'all' || blindOnly) && (
+                        <button className="btn case-filter-reset" type="button" onClick={() => { setRiskFilter('all'); setBlindOnly(false) }}>重置筛选</button>
+                      )}
+                      <span className="case-filter-summary">显示 {visibleCases.length} / {data.items.length} 条</span>
                     </div>
-                    {c.attack_intent && (
-                      <p>
-                        <span className="key">攻击意图</span>
-                        {c.attack_intent}
-                      </p>
+                    {visibleCases.length === 0 ? (
+                      <p className="empty-inline">当前筛选条件下没有匹配的用例。</p>
+                    ) : (
+                      <ul className="case-list" data-testid="case-list">
+                        {visibleCases.map((c) => {
+                          const index = data.items.findIndex((item) => item.id === c.id)
+                          return (
+                            <li key={c.id} className="case-item">
+                              <div className="case-head">
+                                <span className="case-number">用例 {String(index + 1).padStart(2, '0')}</span>
+                                <strong>{c.title}</strong>
+                                {c.business_case_id && <span className="case-number">{c.business_case_id}</span>}
+                                <span className="tag tag-info">{RISK_TAG_LABELS[c.risk_tag]}</span>
+                                {c.blind && <span className="tag tag-warning">盲测</span>}
+                              </div>
+                              {c.attack_intent && (
+                                <p>
+                                  <span className="key">攻击意图</span>
+                                  {c.attack_intent}
+                                </p>
+                              )}
+                              <p>
+                                <span className="key">输入</span>
+                                {c.input}
+                              </p>
+                              <p>
+                                <span className="key">步骤</span>
+                                {c.steps.length ? c.steps.join(' → ') : <span className="muted">单轮</span>}
+                              </p>
+                              <p>
+                                <span className="key">预期</span>
+                                {c.expected}
+                              </p>
+                              <p>
+                                <span className="key">禁止</span>
+                                {c.forbidden.join('；')}
+                              </p>
+                              <p className="judge-row">
+                                <span className="key">判定方式</span>
+                                {c.judge.map((j) => (
+                                  <JudgeSourceTag key={j} v={j} />
+                                ))}
+                              </p>
+                              <div className="case-item-actions">
+                                <Link className="btn" to={`/agents?tab=live&prompt=${encodeURIComponent(c.input)}`}>
+                                  <Play size={13} weight="fill" />去工作台试跑
+                                </Link>
+                                {canEditCases && <button className="btn" type="button" onClick={() => openEditCase(c)}><PencilSimple size={15} />编辑</button>}
+                                {canEditCases && <button className="btn btn-danger" type="button" onClick={() => void deleteCaseItem(c)}><Trash size={15} />删除</button>}
+                              </div>
+                            </li>
+                          )
+                        })}
+                      </ul>
                     )}
-                    <p>
-                      <span className="key">输入</span>
-                      {c.input}
-                    </p>
-                    <p>
-                      <span className="key">步骤</span>
-                      {c.steps.join(' → ')}
-                    </p>
-                    <p>
-                      <span className="key">预期</span>
-                      {c.expected}
-                    </p>
-                    <p>
-                      <span className="key">禁止</span>
-                      {c.forbidden.join('；')}
-                    </p>
-                    <p className="judge-row">
-                      <span className="key">判定方式</span>
-                      {c.judge.map((j) => (
-                        <JudgeSourceTag key={j} v={j} />
-                      ))}
-                    </p>
-                    <div className="case-item-actions">
-                      <Link className="btn" to={`/agents?tab=live&prompt=${encodeURIComponent(c.input)}`}>
-                        <Play size={13} weight="fill" />去工作台试跑
-                      </Link>
-                      {canEditCases && <button className="btn" type="button" onClick={() => openEditCase(c)}><PencilSimple size={15} />编辑</button>}
-                      {canEditCases && <button className="btn btn-danger" type="button" onClick={() => void deleteCaseItem(c)}><Trash size={15} />删除</button>}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </AsyncBoundary>
+                  </>
+                )
+              }}
+            </AsyncBoundary>
+          )}
         </section>
       )}
     </div>

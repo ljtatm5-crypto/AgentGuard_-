@@ -401,7 +401,7 @@
   max-width: 1580px;
   min-height: 100dvh;
   margin-left: calc(var(--sidebar-width) + var(--sidebar-gap) * 2);
-  padding: 8px var(--app-gutter) 22px;
+  padding: 8px var(--app-gutter) 64px;
 }
 
 .app-topbar {

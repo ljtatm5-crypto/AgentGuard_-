@@ -26,7 +26,9 @@ export function useAsync<T>(fetcher: () => Promise<T>, deps: unknown[] = [], ini
 
   useEffect(() => {
     let cancelled = false
-    setState((current) => current.phase === 'ready' ? current : { phase: 'loading' })
+    // Only the first render may reuse an explicit snapshot. Changing the task
+    // or case must never keep another record visible under the new selection.
+    if (initialData === null || reloadToken) setState({ phase: 'loading' })
     fetcher()
       .then((data) => {
         if (!cancelled && alive.current) setState({ phase: 'ready', data })
@@ -37,7 +39,7 @@ export function useAsync<T>(fetcher: () => Promise<T>, deps: unknown[] = [], ini
           e instanceof ApiRequestError
             ? e
             : new ApiRequestError({ error_code: 'UNKNOWN', message: '未知错误' }, 0)
-        setState((current) => current.phase === 'ready' ? current : { phase: 'error', error: err })
+        setState({ phase: 'error', error: err })
       })
     return () => {
       cancelled = true

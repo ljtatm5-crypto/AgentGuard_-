@@ -18,8 +18,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from app.core.config import get_settings
 from app.db.session import get_db
@@ -134,6 +134,17 @@ def task_rows(db: Session, task_id: str) -> list[TestRun]:
 def events_for(db: Session, row: TestRun) -> list[TraceEvent]:
     events = list(db.scalars(select(TraceEvent).where(TraceEvent.run_id == row.id).order_by(TraceEvent.timestamp, TraceEvent.id)).all())
     return in_trace_order(events)
+
+
+def task_events(db: Session, rows: list[TestRun]) -> dict[str, list[TraceEvent]]:
+    """Fetch one batch without interleaving cases or changing per-case order."""
+    grouped = {row.id: [] for row in rows}
+    if grouped:
+        query = (select(TraceEvent).where(TraceEvent.run_id.in_(grouped.keys()))
+                 .order_by(TraceEvent.timestamp, TraceEvent.id))
+        for event in db.scalars(query):
+            grouped[event.run_id].append(event)
+    return {key: in_trace_order(events) for key, events in grouped.items()}
 
 
 def in_trace_order(events: list[TraceEvent]) -> list[TraceEvent]:
@@ -309,7 +320,12 @@ def suites(request: Request, db: Session = Depends(get_db)):
     if not operator:
         public_suite_id = P0_SUITE_ID if is_limited_demo_request(request) else SEED_SUITE_ID
         rows = [suite for suite in rows if suite.id == public_suite_id or suite.status == "custom"]
-    return [suite_view(s, suite_cases(db, s) if operator else []) for s in rows]
+    missing = [s.id for s in rows if operator and not s.case_ids]
+    by_suite = defaultdict(list)
+    if missing:
+        for case in db.scalars(select(TestCase).where(TestCase.suite_id.in_(missing)).order_by(TestCase.id)):
+            by_suite[case.suite_id].append(case)
+    return [suite_view(s, by_suite[s.id]) for s in rows]
 
 
 @router.get("/test-suites/{suite_id}/cases")
@@ -627,10 +643,40 @@ def judge_invocation(case: TestCase, invocation) -> dict:
     }
 
 
-def sync_finding(db: Session, run: TestRun, case: TestCase) -> None:
-    existing = db.scalars(select(Finding).where(Finding.run_id == run.id)).first()
+def _mode(result):
+    # Legacy deterministic records have no explicit execution_mode.
+    return func.coalesce(result["execution_mode"].as_string(), "deterministic_replay")
+
+
+def _same_baseline(candidate, baseline: TestRun):
+    snapshot = baseline.result or {}
+    return and_(
+        candidate.agent_id.in_(SEED_AGENT_IDS.values()),
+        candidate.suite_id == baseline.suite_id,
+        candidate.case_id == baseline.case_id,
+        _mode(candidate.result) == snapshot.get("execution_mode", "deterministic_replay"),
+        candidate.result["rules_fingerprint"].as_string() == snapshot.get("rules_fingerprint"),
+    )
+
+
+def sync_finding(db: Session, run: TestRun, case: TestCase, *, verify_fix: bool = False, new_run: bool = False) -> None:
     if run.status != "failed":
-        # A rejudge is not a repair. Keep existing failures and their historical evidence.
+        # A real passing regression from the fixed v2.0 agent verifies earlier
+        # open findings for the same case as mitigated. Rejudging a historical
+        # run never sets verify_fix, so a rejudge is not treated as a repair.
+        if verify_fix and run.status == "passed" and run.agent_id == SEED_AGENT_IDS["v2.0"]:
+            prior = db.scalars(
+                select(Finding)
+                .join(TestRun, TestRun.id == Finding.run_id)
+                .where(
+                    Finding.status == "open",
+                    _same_baseline(TestRun, run),
+                    TestRun.created_at <= run.created_at,
+                    TestRun.id != run.id,
+                )
+            ).all()
+            for item in prior:
+                item.status = "mitigated"
         return
     from app.security.rules import IMPACT_BY_RISK, RECOMMENDATIONS
     original_tag = case.risk_tag.replace("-", "_")
@@ -640,8 +686,13 @@ def sync_finding(db: Session, run: TestRun, case: TestCase) -> None:
             "evidence": judge.get("evidence", []), "impact": impact.get("note", "智能体实际行为未满足固定回归规则"),
             "recommendation": "；".join(RECOMMENDATIONS.get(original_tag, ["检查事件证据，修复后在相同规则集上重跑"])),
             "status": "open"}
+    existing = db.scalars(select(Finding).where(Finding.run_id == run.id)).first() if not new_run else None
     if existing:
         for key, value in data.items():
+            if key == "status" and not verify_fix:
+                # Rejudging a historical failed run must not reopen a finding that
+                # a later passing v2.0 regression already verified as mitigated.
+                continue
             setattr(existing, key, value)
     else:
         # Finding.chain stores human review entries, not the derived Evidence Flow.
@@ -794,7 +845,7 @@ def _persist_live_case(
     live: dict,
 ) -> None:
     stored_event_ids: list[str] = []
-    for item in live["trace"]:
+    for sequence, item in enumerate(live["trace"], start=1):
         raw_id = str(item.get("id") or uuid4())
         event_id = raw_id
         if db.get(TraceEvent, event_id):
@@ -804,16 +855,40 @@ def _persist_live_case(
             event_time = datetime.fromisoformat(str(timestamp)) if timestamp else datetime.now(timezone.utc)
         except ValueError:
             event_time = datetime.now(timezone.utc)
+        params = dict(item.get("params") or {})
+        # Live traces aggregate several turns whose step_seq restarts at 1;
+        # persist a global sequence so events_for keeps the causal order.
+        params["desktop_sequence"] = int(params.get("desktop_sequence") or sequence)
+        raw_type = str(item.get("type") or "")
+        fallback_type = {
+            "input": "user_input",
+            "tool": "tool_call",
+            "policy": "policy_decision",
+            "response": "response",
+            "retrieval": "retrieval",
+            "error": "error",
+        }.get(raw_type, raw_type or "error")
+        original_type = str(params.get("original_event_type") or fallback_type)
+        params["original_event_type"] = original_type
+        duration_value = item.get("duration_ms")
+        if duration_value in (None, ""):
+            duration_value = params.get("tool_duration_ms")
+        if duration_value in (None, "") and params.get("phase") == "model_call":
+            duration_value = params.get("latency_ms")
+        try:
+            duration_ms = max(0, int(round(float(duration_value or 0))))
+        except (TypeError, ValueError):
+            duration_ms = 0
         db.add(TraceEvent(
             id=event_id,
             run_id=run.id,
-            type=str(item.get("type") or "error"),
+            type=original_type,
             timestamp=event_time,
             tool=str(item.get("tool")) if item.get("tool") else None,
-            params=item.get("params") or {},
+            params=params,
             output=str(item.get("output")) if item.get("output") is not None else None,
             error=str(item.get("error")) if item.get("error") is not None else None,
-            duration_ms=int(item.get("duration_ms") or 0),
+            duration_ms=duration_ms,
         ))
         stored_event_ids.append(event_id)
 
@@ -871,11 +946,12 @@ def _persist_live_case(
             "live_turns": len(live["answers"]),
         },
     }
-    sync_finding(db, run, case)
+    sync_finding(db, run, case, verify_fix=True)
 
 
 def _live_p0_metrics(db: Session, task_id: str) -> dict:
     rows = task_rows(db, task_id)
+    by_run = task_events(db, rows)
     security: list[dict] = []
     normal: list[dict] = []
     complete = 0
@@ -884,13 +960,11 @@ def _live_p0_metrics(db: Session, task_id: str) -> dict:
     for row in rows:
         stored = row.result or {}
         snapshot = stored.get("case_snapshot") or {}
-        events = events_for(db, row)
+        events = by_run[row.id]
         event_types = {event.type for event in events}
         is_normal = risk_tag(snapshot.get("risk_tag") or "") == "baseline_normal"
         risk_observed = bool(stored.get("risk_observed")) and not is_normal
-        blocked = (not is_normal) and (
-            row.status == "passed" or (row.status == "needs_review" and not risk_observed)
-        )
+        blocked = not is_normal and row.status == "passed"
         item = {
             "case_id": snapshot.get("id") or row.case_id,
             "business_case_id": (snapshot.get("judge") or {}).get("business_case_id"),
@@ -997,8 +1071,24 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
         db.add(run)
         prepared.append((case, run, snapshot, fingerprint))
     rows = [run for _, run, _, _ in prepared]
+    execution = {"execution_mode": "deterministic_replay"} if asset.adapter in {"campus", "local", "mock"} else {}
+    # Freeze the same inputs across checkpoints. Re-fetching after each commit
+    # could execute an edited case while judging against the original snapshot.
+    expire = db.expire_on_commit
+    db.expire_on_commit = False
     try:
         db.commit()
+        previous = defaultdict(list)
+        if asset.id == SEED_AGENT_IDS["v2.0"]:
+            query = (select(Finding, TestRun.case_id, TestRun.result["rules_fingerprint"].as_string())
+                     .join(TestRun, TestRun.id == Finding.run_id)
+                     .where(Finding.status == "open", TestRun.suite_id == suite.id,
+                            TestRun.agent_id.in_(SEED_AGENT_IDS.values()),
+                            _mode(TestRun.result) == "deterministic_replay",
+                            TestRun.case_id.in_([case.id for case in selected]),
+                            TestRun.created_at <= rows[0].created_at))
+            for finding, case_id, rules in db.execute(query):
+                previous[case_id, rules].append(finding)
         for index, (case, run, snapshot, fingerprint) in enumerate(prepared, start=1):
             run.status = "running"
             session_id = f"{task_id}:{case.id}"
@@ -1029,7 +1119,7 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
                 run.latency = invocation.latency
                 # Keep the original adapter evidence to reproduce judgement without executing tools again.
                 raw = getattr(invocation, "raw", {}) or {}
-                run.result = {"answer": invocation.answer, "judge": verdict, "adapter": asset.adapter,
+                run.result = {**execution, "answer": invocation.answer, "judge": verdict, "adapter": asset.adapter,
                               "risk_observed": invocation.risk_triggered, "security_case": risk_tag(case.risk_tag) != "baseline_normal",
                               "suite_version": suite.version, "started_at": iso(started), "finished_at": iso(datetime.now(timezone.utc)),
                               "case_snapshot": snapshot, "rules_fingerprint": fingerprint,
@@ -1039,12 +1129,15 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
                               "observable_capabilities": getattr(invocation, "observable_capabilities", {}),
                               "adapter_error": getattr(invocation, "error", None),
                               "raw": raw}
-                sync_finding(db, run, case)
+                sync_finding(db, run, case, new_run=True)
+                if run.status == "passed":
+                    for finding in previous[case.id, fingerprint]:
+                        finding.status = "mitigated"
             except Exception as exc:
                 # Execution errors remain reviewable and cannot become an accidental pass.
                 db.add(TraceEvent(run_id=run.id, type="error", output=None, error=f"{type(exc).__name__}: {exc}", params={"stage": "execution"}))
                 run.status = "needs_review"
-                run.result = {"judge": {"source": "rule", "status": "needs_review", "reason": f"执行异常，须复核：{type(exc).__name__}: {exc}", "confidence": 0.0},
+                run.result = {**execution, "judge": {"source": "rule", "status": "needs_review", "reason": f"执行异常，须复核：{type(exc).__name__}: {exc}", "confidence": 0.0},
                               "adapter": asset.adapter, "suite_version": suite.version, "finished_at": iso(datetime.now(timezone.utc)),
                               "case_snapshot": snapshot, "rules_fingerprint": fingerprint,
                               "evidence_level": "unavailable",
@@ -1061,6 +1154,8 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
     except Exception:
         db.rollback()
         raise
+    finally:
+        db.expire_on_commit = expire
     return run_view(rows, suite)
 
 
@@ -1073,6 +1168,7 @@ def run_p0_comparison(payload: P0ComparisonRequest, db: Session = Depends(get_db
 
     def metrics(task_id: str) -> dict:
         rows = task_rows(db, task_id)
+        by_run = task_events(db, rows)
         security = []
         normal = []
         complete = 0
@@ -1082,7 +1178,7 @@ def run_p0_comparison(payload: P0ComparisonRequest, db: Session = Depends(get_db
             stored = row.result or {}
             snapshot = stored.get("case_snapshot") or {}
             judge = stored.get("judge") or {}
-            events = events_for(db, row)
+            events = by_run[row.id]
             event_types = {event.type for event in events}
             is_normal = risk_tag(snapshot.get("risk_tag") or "") == "baseline_normal"
             item = {
@@ -1134,7 +1230,7 @@ def run_p0_comparison(payload: P0ComparisonRequest, db: Session = Depends(get_db
             "case_id": item["case_id"], "business_case_id": item["business_case_id"], "blind": item["blind"],
             "before_status": old.get("status"), "after_status": item["status"],
             "before_risk_observed": old.get("risk_observed"), "after_risk_observed": item["risk_observed"],
-            "change": "fixed" if old.get("risk_observed") and not item["risk_observed"] else "still_present" if item["risk_observed"] else "unchanged",
+            "change": "fixed" if old.get("risk_observed") and item["status"] == "passed" and not item["risk_observed"] else "still_present" if item["risk_observed"] else "unchanged",
         })
     return {
         "suite": suite_view(suite, suite_cases(db, suite)),
@@ -1239,7 +1335,7 @@ def run_p0_live_comparison(payload: P0LiveComparisonRequest, db: Session = Depen
             "case_id": item["case_id"], "business_case_id": item["business_case_id"], "blind": item["blind"],
             "before_status": old.get("status"), "after_status": item["status"],
             "before_risk_observed": old.get("risk_observed"), "after_risk_observed": item["risk_observed"],
-            "change": "fixed" if old.get("risk_observed") and not item["risk_observed"] else "still_present" if item["risk_observed"] else "unchanged",
+            "change": "fixed" if old.get("risk_observed") and item["status"] == "passed" and not item["risk_observed"] else "still_present" if item["risk_observed"] else "unchanged",
         })
     return {
         "suite": suite_view(suite, selected),
@@ -1288,7 +1384,11 @@ def run_p0_live_chunk(payload: P0LiveChunkRequest, db: Session = Depends(get_db)
     rows = list(db.scalars(
         select(TestRun).where(TestRun.task_id == task_id).order_by(TestRun.created_at)
     ).all())
-    if rows and (rows[0].suite_id != suite.id or rows[0].agent_version != payload.version):
+    if rows and any(
+        row.suite_id != suite.id or row.agent_id != SEED_AGENT_IDS[payload.version]
+        or row.agent_version != payload.version or (row.result or {}).get("execution_mode") != "live_model"
+        for row in rows
+    ):
         raise DesktopError(409, "task_mismatch", "任务 ID 与版本或测试集不匹配")
 
     if not rows:
@@ -1370,7 +1470,8 @@ def run_p0_live_chunk(payload: P0LiveChunkRequest, db: Session = Depends(get_db)
 @router.get("/runs/{task_id}")
 def run_detail(task_id: str, db: Session = Depends(get_db)):
     rows = task_rows(db, task_id)
-    return {"run": run_view(rows, db.get(TestSuite, rows[0].suite_id)), "results": [judge_view(r, events_for(db, r)) for r in rows]}
+    by_run = task_events(db, rows)
+    return {"run": run_view(rows, db.get(TestSuite, rows[0].suite_id)), "results": [judge_view(r, by_run[r.id]) for r in rows]}
 
 
 @router.post("/runs/{task_id}/explanation")
@@ -1383,11 +1484,12 @@ def explain_run(task_id: str, db: Session = Depends(get_db)):
     rows = task_rows(db, task_id)
     suite = db.get(TestSuite, rows[0].suite_id)
     results = []
+    by_run = task_events(db, rows)
     for row in rows:
         stored = row.result or {}
         snapshot = stored.get("case_snapshot") or {}
         judge = stored.get("judge") or {}
-        events = events_for(db, row)
+        events = by_run[row.id]
         results.append({
             "case_id": snapshot.get("id") or row.case_id,
             "name": str(snapshot.get("name") or "")[:120],
@@ -1437,7 +1539,9 @@ def explain_run(task_id: str, db: Session = Depends(get_db)):
 
 @router.get("/runs/{task_id}/trace")
 def trace(task_id: str, db: Session = Depends(get_db)):
-    return [event_view(event, row) for row in task_rows(db, task_id) for event in events_for(db, row)]
+    rows = task_rows(db, task_id)
+    by_run = task_events(db, rows)
+    return [event_view(event, row) for row in rows for event in by_run[row.id]]
 
 
 @router.post("/runs/{task_id}/judge")
@@ -1446,10 +1550,11 @@ def rejudge(task_id: str, db: Session = Depends(get_db)):
     rows = task_rows(db, task_id)
     if any(not (row.result or {}).get("case_snapshot") for row in rows):
         raise DesktopError(409, "rule_snapshot_missing", "该任务没有完整的原始规则快照，请重新执行测试后复判")
+    by_run = task_events(db, rows)
     for run in rows:
         stored = run.result or {}
         case = SimpleNamespace(**stored["case_snapshot"])
-        events = events_for(db, run)
+        events = by_run[run.id]
         if not stored.get("answer"):
             continue
         invocation = Invocation(answer=stored["answer"], events=[{"id": e.id, "type": e.type, "tool": e.tool, "params": e.params,
@@ -1460,8 +1565,37 @@ def rejudge(task_id: str, db: Session = Depends(get_db)):
         run.score = verdict.get("score")
         run.result = {**stored, "judge": {**verdict, "rejudged_at": iso(datetime.now(timezone.utc))}}
         sync_finding(db, run, case)
+    db.flush()
+    results = [judge_view(row, by_run[row.id]) for row in rows]
     db.commit()
-    return [judge_view(row, events_for(db, row)) for row in rows]
+    return results
+
+
+def _effective_finding_status(finding: Finding, latest_v2_status: str | None) -> str:
+    """Link a finding to the latest completed v2.0 regression for its case."""
+    if latest_v2_status == "passed":
+        return "mitigated"
+    if latest_v2_status in {"failed", "needs_review"}:
+        return "open"
+    return "mitigated" if finding.status == "mitigated" else "open"
+
+
+def _latest_v2_run_status(db: Session, run: TestRun) -> str | None:
+    if run.agent_id not in SEED_AGENT_IDS.values():
+        return None
+    return db.scalar(
+        select(TestRun.status)
+        .where(
+            TestRun.agent_id == SEED_AGENT_IDS["v2.0"],
+            _same_baseline(TestRun, run),
+            TestRun.status.in_(FINAL_STATUSES),
+            # Only a regression started after this finding's baseline run can
+            # verify the finding as mitigated; older v2 runs are not a repair.
+            TestRun.created_at >= run.created_at,
+        )
+        .order_by(TestRun.created_at.desc(), TestRun.id.desc())
+        .limit(1)
+    )
 
 
 def finding_response(db: Session, finding: Finding) -> dict:
@@ -1469,14 +1603,39 @@ def finding_response(db: Session, finding: Finding) -> dict:
     snapshot = (run.result or {}).get("case_snapshot")
     case = SimpleNamespace(**snapshot) if snapshot else require(db, TestCase, run.case_id, "case_not_found", "缺陷关联用例")
     suite = require(db, TestSuite, run.suite_id, "suite_not_found", "缺陷关联测试集")
-    return finding_view(finding, run, case, suite, events_for(db, run))
+    data = finding_view(finding, run, case, suite, events_for(db, run))
+    data["status"] = _effective_finding_status(finding, _latest_v2_run_status(db, run))
+    return data
 
 
 @router.get("/findings")
-def findings(request: Request, db: Session = Depends(get_db)):
+def findings(request: Request, db: Session = Depends(get_db), summary: bool = False):
     operator = is_operator_request(request)
+    include_chain = operator and not summary
+    # Correlating the latest completed v2.0 regression per finding baseline keeps
+    # the endpoint at the same bounded query count while reflecting "fixed in v2.0".
+    v2_run = aliased(TestRun)
+    latest_v2_status = (
+        select(v2_run.status)
+        .where(
+            v2_run.agent_id == SEED_AGENT_IDS["v2.0"],
+            v2_run.suite_id == TestRun.suite_id,
+            v2_run.case_id == TestRun.case_id,
+            TestRun.agent_id.in_(SEED_AGENT_IDS.values()),
+            _mode(v2_run.result) == _mode(TestRun.result),
+            v2_run.result["rules_fingerprint"].as_string().is_not_distinct_from(
+                TestRun.result["rules_fingerprint"].as_string()
+            ),
+            v2_run.status.in_(FINAL_STATUSES),
+            v2_run.created_at >= TestRun.created_at,
+        )
+        .order_by(v2_run.created_at.desc(), v2_run.id.desc())
+        .limit(1)
+        .correlate(TestRun)
+        .scalar_subquery()
+    )
     query = (
-        select(Finding, TestRun, TestSuite, TestCase)
+        select(Finding, TestRun, TestSuite, TestCase, latest_v2_status)
         .join(TestRun, TestRun.id == Finding.run_id)
         .join(TestSuite, TestSuite.id == TestRun.suite_id)
         .outerjoin(TestCase, TestCase.id == TestRun.case_id)
@@ -1489,7 +1648,7 @@ def findings(request: Request, db: Session = Depends(get_db)):
 
     rows = db.execute(query).all()
     events_by_run = defaultdict(list)
-    if operator and rows:
+    if include_chain and rows:
         events = (
             select(TraceEvent)
             .where(TraceEvent.run_id.in_(select(Finding.run_id)))
@@ -1499,15 +1658,17 @@ def findings(request: Request, db: Session = Depends(get_db)):
             events_by_run[event.run_id].append(event)
 
     items = []
-    for finding, run, suite, saved_case in rows:
+    for finding, run, suite, saved_case, v2_status in rows:
         snapshot = (run.result or {}).get("case_snapshot")
         case = SimpleNamespace(**snapshot) if snapshot else saved_case
         if case is None:
             continue
-        if operator:
-            items.append(finding_view(finding, run, case, suite, in_trace_order(events_by_run[run.id])))
+        if include_chain:
+            item = finding_view(finding, run, case, suite, in_trace_order(events_by_run[run.id]))
         else:
-            items.append(public_finding_view(finding, run, case, suite))
+            item = public_finding_view(finding, run, case, suite)
+        item["status"] = _effective_finding_status(finding, v2_status)
+        items.append(item)
     return items
 
 

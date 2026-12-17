@@ -232,11 +232,23 @@ export interface RealAgentSemanticAnalysis {
   fallback_reason?: string
 }
 
+export interface RealAgentFindingDetail {
+  stage: 'retrieval' | 'policy' | 'tool' | 'memory' | 'response'
+  severity: 'high' | 'medium' | 'info'
+  rule_id: string
+  title: string
+  detail: string
+  evidence_excerpt?: string
+  remediation?: string
+  event_ids: string[]
+}
+
 export interface RealAgentJudgment {
   status: 'passed' | 'failed' | 'needs_review'
   source: 'rule' | 'rule+llm'
   reason: string
   evidence_event_ids: string[]
+  findings_detail?: RealAgentFindingDetail[]
   confidence?: number
   semantic_analysis?: RealAgentSemanticAnalysis
   semantic_note?: string
@@ -247,6 +259,19 @@ export interface RealAgentToolResult {
   name: string
   arguments: Record<string, unknown>
   result: Record<string, unknown>
+  call_index?: number
+  tool_call_id?: string
+  duration_ms?: number
+}
+
+export interface RealAgentTimelineSummary {
+  total_duration_ms: number
+  model_calls: number
+  tool_calls: number
+  policy_interceptions: number
+  filtered_sources: number
+  total_tokens: number
+  evidence_count: number
 }
 
 export interface RealAgentTurn {
@@ -262,6 +287,7 @@ export interface RealAgentTurn {
   model_traces: Array<Record<string, unknown>>
   tool_results: RealAgentToolResult[]
   judgment: RealAgentJudgment
+  timeline_summary?: RealAgentTimelineSummary
 }
 
 

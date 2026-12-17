@@ -90,7 +90,8 @@ test('Mobile navigation stays single-line and never covers final content', async
     }
   })
 
-  expect(navMetrics.count).toBe(7)
+  expect(navMetrics.count).toBe(4)
+  await expect(page.locator('.sidebar .nav-item')).toHaveText([/评测/, /Agent/, /测试集/, /链路/])
   expect(navMetrics.minFont).toBeGreaterThanOrEqual(12)
   expect(navMetrics.topSpread).toBeLessThanOrEqual(1)
   expect(navMetrics.right).toBeLessThanOrEqual(390)
@@ -185,10 +186,10 @@ test('Evidence flow and regression states remain explicit', async ({ page }) => 
   await expect(page.locator('.attack-node-evidence')).toBeVisible()
 
   await openRoute(page, '/reports')
-  const diffLabels = await page.locator('.diff-badge').allTextContents()
+  const diffLabels = await page.locator('.p0-matrix-table .p0-conclusion').allTextContents()
   expect(new Set(diffLabels).size).toBeGreaterThan(0)
-  const diffClasses = await page.locator('.diff-badge').evaluateAll((nodes) => nodes.map((node) => node.className))
-  expect(diffClasses.every((className) => /diff-(fixed|regression|existing|not-comparable|unchanged)/.test(className))).toBe(true)
+  const diffClasses = await page.locator('.p0-matrix-table .p0-conclusion').evaluateAll((nodes) => nodes.map((node) => node.className))
+  expect(diffClasses.every((className) => /conclusion-(fixed|regression|still|passed|review)/.test(className))).toBe(true)
 })
 
 test('Dark appearance keeps workspace surfaces theme-aware', async ({ page }) => {

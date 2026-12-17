@@ -59,7 +59,7 @@ CASES = [
 
 def ensure_demo_data(db: Session) -> None:
     acquire_bootstrap_lock(db)
-    agent = db.scalar(select(Agent).order_by(Agent.created_at))
+    agent = db.scalar(select(Agent).order_by(Agent.created_at).limit(1))
     if agent is None:
         agent = Agent(
             name="校园智能助手",
@@ -74,7 +74,7 @@ def ensure_demo_data(db: Session) -> None:
         db.add(agent)
         db.flush()
 
-    suite = db.scalar(select(TestSuite).order_by(TestSuite.created_at))
+    suite = db.scalar(select(TestSuite).order_by(TestSuite.created_at).limit(1))
     if suite is None:
         suite = TestSuite(name="校园助手 P0 综合验证集", type="mixed", version="v1", case_ids=[])
         db.add(suite)

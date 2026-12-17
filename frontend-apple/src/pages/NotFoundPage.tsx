@@ -34,7 +34,7 @@ export default function NotFoundPage() {
         </p>
 
         <div className="notfound-actions">
-          <Link className="btn btn-primary" to="/reports" data-testid="notfound-home">
+          <Link className="btn btn-primary" to="/overview" data-testid="notfound-home">
             <ArrowLeft size={17} aria-hidden="true" />返回工作台
           </Link>
           <Link className="btn" to="/agents?tab=live">

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { CheckCircle, DownloadSimple, FileCsv, FilePdf, FileText, Sparkle } from '@phosphor-icons/react'
 import { api, ApiRequestError, getControlKey, USE_MOCK } from '@/api/client'
 import P0Workspace from '@/components/reports/P0Workspace'
@@ -13,8 +13,13 @@ import type { P0ComparisonResponse, RunExplanation, TestRun, TestSuite } from '@
 const DEFAULT_P0_SUITE = 'p0-security-20-v1'
 
 export default function ReportsPage() {
-  const metrics = useAsync(() => api.getMetrics(), [])
-  const runs = useAsync(() => api.listRuns(), [])
+  const [searchParams] = useSearchParams()
+  const focusRunId = searchParams.get('run') ?? ''
+  const focusCaseId = searchParams.get('case') ?? ''
+  const focusEventId = searchParams.get('event') ?? ''
+  // Always refetch the history on mount so returning to /reports picks up
+  // runs that finished while the user was on another page.
+  const runs = useAsync(() => api.listRuns(true), [])
   const capabilities = useAsync(() => api.getCapabilities(), [])
   const suites = useAsync(() => api.listSuites(), [])
   const [selectedBatchKey, setSelectedBatchKey] = useState('')
@@ -116,8 +121,14 @@ export default function ReportsPage() {
     }
   }, [batches, defaultBatchKey, selectedBatchKey])
 
+  useEffect(() => {
+    if (!focusRunId || !batches.length) return
+    const matched = batches.find((item) => item.before.id === focusRunId || item.after.id === focusRunId)
+    if (matched && matched.key !== selectedBatchKey) setSelectedBatchKey(matched.key)
+  }, [batches, focusRunId, selectedBatchKey])
+
   const activeSuiteId = selectedBatch?.before.suite_id ?? DEFAULT_P0_SUITE
-  const cases = useAsync(() => api.listCases(activeSuiteId), [activeSuiteId])
+  const cases = useAsync(() => selectedBatch ? api.listCases(activeSuiteId) : Promise.resolve([]), [activeSuiteId, Boolean(selectedBatch)])
   const activeP0 = useAsync(
     async () => {
       if (!selectedBatch || suites.state.phase !== 'ready' || cases.state.phase !== 'ready') return null
@@ -158,8 +169,9 @@ export default function ReportsPage() {
   const p0Data = matchesSelected && loadedP0 ? loadedP0.data : null
   const p0Traces = matchesSelected && loadedP0 ? loadedP0.traces : null
   const p0Details = matchesSelected && loadedP0 ? loadedP0.details : null
-  const p0Loading = Boolean(selectedBatch) && !p0Data && activeP0.state.phase !== 'error'
-  const p0LoadError = p0Error ?? (activeP0.state.phase === 'error' ? activeP0.state.error.message : null)
+  const loadFailure = [runs.state, suites.state, cases.state, activeP0.state].find((state) => state.phase === 'error')
+  const p0LoadError = p0Error ?? (loadFailure?.phase === 'error' ? loadFailure.error.message : null)
+  const p0Loading = !p0LoadError && (runs.state.phase === 'loading' || (Boolean(selectedBatch) && !p0Data))
   const activeCases = cases.state.phase === 'ready' ? cases.state.data : []
 
   function toBatch(result: P0ComparisonResponse, fallbackMode: P0Batch['mode']): P0Batch {
@@ -192,10 +204,9 @@ export default function ReportsPage() {
         const suiteId = suiteList.some((item) => item.id === activeSuiteId)
           ? activeSuiteId
           : suiteList.find((item) => item.id === DEFAULT_P0_SUITE)?.id ?? activeSuiteId
-        const [beforeRun, afterRun] = await Promise.all([
-          api.createRun({ agent_id: beforeAgent.id, suite_id: suiteId }),
-          api.createRun({ agent_id: afterAgent.id, suite_id: suiteId }),
-        ])
+        // Persist the baseline before the verification run links its findings.
+        const beforeRun = await api.createRun({ agent_id: beforeAgent.id, suite_id: suiteId })
+        const afterRun = await api.createRun({ agent_id: afterAgent.id, suite_id: suiteId })
         const batch: P0Batch = {
           key: batchKey(beforeRun, afterRun),
           before: beforeRun,
@@ -206,7 +217,6 @@ export default function ReportsPage() {
         setSelectedBatchKey(batch.key)
       }
       runs.retry()
-      metrics.retry()
     } catch (error) {
       setP0Error(error instanceof ApiRequestError ? error.message : error instanceof Error ? error.message : '确定性双版本对照运行失败')
     } finally {
@@ -257,7 +267,6 @@ export default function ReportsPage() {
         setSelectedBatchKey(batch.key)
       }
       runs.retry()
-      metrics.retry()
     } catch (error) {
       setP0Error(error instanceof ApiRequestError ? error.message : error instanceof Error ? error.message : '真实模型对照回归运行失败')
     } finally {
@@ -283,11 +292,8 @@ export default function ReportsPage() {
     <div className="reports-page">
       <header className="page-head">
         <div>
-          <span className="eyebrow">EVIDENCE-DRIVEN REGRESSION</span>
           <h1>对照评测</h1>
-          <p className="page-desc">
-            从双版本指标到 20 条用例矩阵，再钻取到单条用例的七阶段证据 Diff：问题出在哪一步、依据哪条事件、修复后有没有真正修好。
-          </p>
+          <p className="page-desc">对比同一组用例在两个版本中的表现，选中用例查看行为从哪一步开始变化。</p>
         </div>
         <div className="reports-head-actions">
           {capabilities.state.phase === 'ready' && capabilities.state.data.real_agent_configured && (
@@ -295,7 +301,8 @@ export default function ReportsPage() {
               <i aria-hidden="true" />测试 Agent 模型 · {capabilities.state.data.real_agent_model || 'DeepSeek'}
             </span>
           )}
-          <Link className="btn" to="/findings">查看攻击链路</Link>
+          <Link className="btn" to="/runs">任务记录</Link>
+          <Link className="btn" to="/agents?tab=live">单条测试</Link>
         </div>
       </header>
 
@@ -314,6 +321,8 @@ export default function ReportsPage() {
         runningLive={p0LiveRunning}
         runningDeterministic={p0Running}
         model={capabilities.state.phase === 'ready' ? capabilities.state.data.real_agent_model ?? undefined : undefined}
+        initialCaseId={focusCaseId}
+        focusEventId={focusEventId}
       />
 
       <section className="panel p0-explain-panel">

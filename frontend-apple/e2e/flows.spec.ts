@@ -125,9 +125,19 @@ test('AI 候选明确标注为演示数据并支持编辑后保存', async ({ pa
 
 test('报告页显示逐用例修复差异', async ({ page }) => {
   await page.goto('/reports')
-  await expect(page.locator('.diff-table')).toBeVisible()
-  await expect(page.getByRole('region', { name: '逐用例修复差异' })).toContainText('用例')
-  await expect(page.locator('.diff-badge').first()).toBeVisible()
+  const matrix = page.getByTestId('compare-table')
+  await expect(matrix).toBeVisible()
+  await expect(matrix).toContainText('回归结论')
+  await expect(matrix.locator('.p0-conclusion').first()).toBeVisible()
+  await page.getByLabel('筛选回归用例').selectOption('changed')
+  const rows = matrix.locator('tbody tr:has(.p0-status)')
+  expect(await rows.count()).toBeGreaterThan(0)
+  for (const row of await rows.all()) {
+    const [before, after] = await row.locator('.p0-status').allTextContents()
+    expect(before).not.toEqual(after)
+  }
+  await rows.first().click()
+  await expect(page.getByTestId('p0-dual-diff').locator('.p0-stage-node')).toHaveCount(14)
 })
 
 

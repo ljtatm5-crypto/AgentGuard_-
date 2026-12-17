@@ -6,7 +6,7 @@ import { api, ApiRequestError } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
 import { JudgeSourceTag, PolicyTag, StatusTag } from '@/components/Tags'
 import { useAsync } from '@/hooks/useAsync'
-import { RISK_TAG_LABELS, TRACE_TYPE_LABELS, TRACE_TYPE_ORDER } from '@/types/enums'
+import { STATUS_LABELS, RISK_TAG_LABELS, TRACE_TYPE_LABELS, TRACE_TYPE_ORDER } from '@/types/enums'
 import { buildTraceView } from '@/utils/trace'
 import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import type { TraceEventType } from '@/types/enums'
@@ -83,6 +83,17 @@ export default function RunsPage() {
     })
     return () => cancelAnimationFrame(frame)
   }, [trace.state, opened, focusedCase, focusedEvents])
+
+  useEffect(() => {
+    setSelectedCaseId('')
+    setSelectedEventId('')
+    setResultFilter('all')
+    setTraceTypes([])
+    setTraceQuery('')
+    setTraceOnlyIssues(false)
+    setTraceLimit(TRACE_PAGE_SIZE)
+    if (opened && !focusedCase && !focusedEvents) traceSection.current?.scrollIntoView({ block: 'start' })
+  }, [opened, focusedCase, focusedEvents])
 
   function openRun(runId: string) {
     navigate(`/runs/${runId}`)
@@ -189,11 +200,11 @@ export default function RunsPage() {
           {(data) => (
             <div className="table-scroll" tabIndex={0} role="region" aria-label="任务列表">
               <table data-testid="runs-table">
-                <thead><tr><th>任务 ID</th><th>状态</th><th>进度</th><th>通过 / 失败 / 待复核</th><th>延迟</th><th>开始时间</th><th><span className="sr-only">操作</span></th></tr></thead>
+                <thead><tr><th>测试版本 / 任务</th><th>状态</th><th>进度</th><th>通过 / 失败 / 待复核</th><th>延迟</th><th>开始时间</th><th><span className="sr-only">操作</span></th></tr></thead>
                 <tbody>
                   {data.map((r) => (
                     <tr key={r.id} className={opened === r.id ? 'row-active' : undefined}>
-                      <td className="mono">{r.task_id}</td>
+                      <td title={r.task_id}><strong>{r.agent_version}</strong> · {r.execution_mode === 'live_model' ? '模型实测' : r.adapter === 'campus' ? '确定性回放' : r.adapter || '测试任务'}<br /><span className="mono">{r.task_id.slice(0, 12)}</span></td>
                       <td><StatusTag v={r.status} /></td>
                       <td><span className="run-progress" style={{ '--run-progress': String(r.total ? r.completed / r.total * 100 : 0) + '%' } as CSSProperties}>{r.completed} / {r.total}</span></td>
                       <td>{r.passed} / {r.failed} / {r.needs_review}</td>
@@ -228,11 +239,15 @@ export default function RunsPage() {
                 if (resultFilter === 'review') return result.status === 'needs_review'
                 return true
               })
-              const activeResult = d.results.find((result) => result.case_id === (selectedCaseId || focusedCase))
+              const activeResult = filteredResults.find((result) => result.case_id === (selectedCaseId || focusedCase))
                 ?? filteredResults.find((result) => result.status === 'failed')
                 ?? filteredResults[0]
                 ?? d.results[0]
               const selectCase = (caseId: string) => {
+                if (!filteredResults.some((item) => item.case_id === caseId)) setResultFilter('all')
+                setTraceQuery('')
+                setTraceTypes([])
+                setTraceOnlyIssues(false)
                 setSelectedCaseId(caseId)
                 setSelectedEventId('')
                 setTraceLimit(TRACE_PAGE_SIZE)
@@ -257,6 +272,7 @@ export default function RunsPage() {
                         <FilterButton active={resultFilter === 'failed'} onClick={() => setResultFilter('failed')} label={`失败 ${d.results.filter((result) => result.status === 'failed').length}`} />
                         <FilterButton active={resultFilter === 'review'} onClick={() => setResultFilter('review')} label={`待复核 ${d.results.filter((result) => result.status === 'needs_review').length}`} />
                       </div>
+                      {!filteredResults.length && <p className="muted">没有符合条件的用例</p>}
                       <div className="run-case-list" data-testid="results-table">
                         {filteredResults.map((result, index) => (
                           <button
@@ -282,8 +298,7 @@ export default function RunsPage() {
                         <div><span className="detail-label">{RISK_TAG_LABELS[activeResult.risk_tag]}</span><h3>{activeResult.case_title}</h3></div>
                         <div className="trace-header-meta">
                           <span className="mono">{activeResult.case_id}</span>
-                          <span>点击节点聚焦证据</span>
-                          <TraceTag type="policy" />
+                          <StatusTag v={activeResult.status} />
                         </div>
                       </div>
                       <AsyncBoundary state={trace.state} isEmpty={(events) => events.length === 0} onRetry={trace.retry}>
@@ -291,7 +306,14 @@ export default function RunsPage() {
                           const caseEvents = events.filter((event) => event.case_id === activeResult.case_id)
                           return (
                             <>
-                              <EvidenceChainSummary events={caseEvents} result={activeResult} onSelect={setSelectedEventId} />
+                              <EvidenceChainSummary events={caseEvents} result={activeResult} selected={selectedEventId} onSelect={(id) => {
+                                setTraceTypes([])
+                                setTraceQuery('')
+                                setTraceOnlyIssues(false)
+                                setTraceLimit(Math.max(TRACE_PAGE_SIZE, caseEvents.findIndex((event) => event.id === id) + 1))
+                                setSelectedEventId(id)
+                                requestAnimationFrame(() => traceSection.current?.querySelector<HTMLElement>('.event-selected')?.focus())
+                              }} />
                               {(focusedCase || eventIds.length > 0) && !caseEvents.some((event) => !eventIds.length || eventIds.includes(event.id)) && (
                                 <p className="form-error" role="status">当前轨迹中未找到所引用的事件，请核对任务与用例版本。</p>
                               )}
@@ -348,10 +370,10 @@ export default function RunsPage() {
                           </div>
                         ) : null
                       })()}
-                      <div className="verdict-evidence">
-                        <strong>证据事件</strong>
+                      <details className="verdict-evidence">
+                        <summary>证据事件编号（{activeResult.evidence.event_ids.length}）</summary>
                         <span className="mono">{activeResult.evidence.event_ids.join(', ') || '暂无事件'}</span>
-                      </div>
+                      </details>
                       <Link
                         className="btn"
                         to={`/runs?${new URLSearchParams({ run: activeResult.evidence.run_id, case: activeResult.evidence.case_id, events: activeResult.evidence.event_ids.join(',') })}`}
@@ -482,7 +504,8 @@ function RunConclusion({
   )
 }
 
-function EvidenceChainSummary({ events, result, onSelect }: {
+function EvidenceChainSummary({ events, result, selected, onSelect }: {
+  selected: string
   events: TraceEvent[]
   result: JudgeResult
   onSelect: (eventId: string) => void
@@ -506,37 +529,44 @@ function EvidenceChainSummary({ events, result, onSelect }: {
     if (key === 'response') return event.type === 'response'
     return result.evidence.event_ids.includes(event.id)
   }
+  const stages = steps.map((step) => {
+    const related = events.filter((event) => matches(event, step.key))
+    const evidence = related.filter((event) => result.evidence.event_ids.includes(event.id))
+    const target = evidence.find((event) => event.error || event.policy_decision === 'deny')
+      ?? evidence[0] ?? related[0]
+    const first = step.key === 'judge' ? events.length + 1 : related.length ? events.indexOf(related[0]) : events.length
+    return { ...step, related, target, first }
+  }).sort((a, b) => a.first - b.first)
   return (
     <section className="evidence-chain-map" aria-label="七步可追溯证据链" data-testid="evidence-chain-map">
       <div className="evidence-chain-head">
-        <div><span className="detail-label">可追溯证据链</span><h3>从输入到判定，每一步都能回指</h3></div>
-        <span className="evidence-chain-count">{result.evidence.event_ids.length} 个判定证据事件</span>
+        <h3>执行链路</h3>
+        <span className="evidence-chain-count">{events.length} 个事件 · {events.filter((event) => result.evidence.event_ids.includes(event.id)).length} 条判定证据</span>
       </div>
       <div className="evidence-chain-steps">
-        {steps.map((step, index) => {
-          const related = events.filter((event) => matches(event, step.key))
+        {stages.map((step) => {
+          const { related, target } = step
           const observed = related.length > 0 || step.key === 'judge'
+          const isJudge = step.key === 'judge'
+          const denied = related.some((event) => event.policy_decision === 'deny')
           return (
             <button
               type="button"
               key={step.key}
               className={`evidence-chain-step ${observed ? 'observed' : 'missing'} ${step.key === 'judge' ? 'judge' : ''}`}
-              onClick={() => related[0] && onSelect(related[0].id)}
-              disabled={!related.length && step.key !== 'judge'}
-              title={related[0] ? `定位 ${related[0].id}` : '本次未观测到该阶段'}
+              onClick={() => target && onSelect(target.id)}
+              disabled={!target}
+              aria-pressed={!isJudge && related.some((event) => event.id === selected)}
+              data-state={isJudge ? result.status : denied ? 'denied' : undefined}
+              title={target ? step.detail : isJudge ? result.conclusion : '本次未观测到该阶段'}
             >
-              <span className="evidence-chain-index">{String(index + 1).padStart(2, '0')}</span>
               <strong>{step.label}</strong>
-              <small>{step.key === 'judge' ? result.status : related.length ? `${related.length} 个事件` : '本次未观测'}</small>
-              <em>{step.detail}</em>
-              {related[0] && <code>{related[0].id.slice(-10)}</code>}
+              <small>{isJudge ? STATUS_LABELS[result.status] : denied ? '已拒绝' : related.length ? `${related.length} 条` : '未观测'}</small>
             </button>
           )
         })}
       </div>
-      <p className="evidence-chain-note">
-        判定结论：{result.conclusion}。这里只展示本次运行实际记录的事件；未观测到的事件不会被补造。
-      </p>
+
     </section>
   )
 }

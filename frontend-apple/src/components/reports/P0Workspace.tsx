@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
+import { Link } from 'react-router-dom'
 import { ArrowClockwise, ArrowRight, Sparkle, WarningCircle } from '@phosphor-icons/react'
+import { USE_MOCK } from '@/api/client'
 import { RISK_TAG_LABELS, TRACE_TYPE_LABELS } from '@/types/enums'
 import type { RiskTag } from '@/types/enums'
 import type {
@@ -37,6 +39,8 @@ export interface P0WorkspaceProps {
   runningLive: boolean
   runningDeterministic: boolean
   model?: string
+  initialCaseId?: string
+  focusEventId?: string
 }
 
 type Conclusion = { label: string; tone: 'fixed' | 'regression' | 'still' | 'passed' | 'review' }
@@ -79,24 +83,68 @@ function statusLabel(value: string | null | undefined): string {
   return value ? STATUS_LABELS[value] ?? value : '缺失'
 }
 
+/** Compact node label for the seven-stage rail; the full text is shown in FOCUS DETAIL below. */
+function stageBrief(stage: P0Stage): string {
+  if (stage.key === 'judge') {
+    if (stage.status === 'risk') return '失败'
+    if (stage.status === 'intercept') return '复核'
+    if (stage.status === 'normal') return '通过'
+    return '未判'
+  }
+  if (!stage.events.length || stage.status === 'idle') return '未触发'
+  switch (stage.key) {
+    case 'input':
+      return '已记录'
+    case 'retrieval': {
+      const hits = stage.title.match(/命中\s*(\d+)/)
+      return hits ? `命中 ${hits[1]} 条` : '无命中'
+    }
+    case 'policy':
+      if (stage.title.includes('拒绝')) return '拦截'
+      if (stage.title.includes('复核')) return '复核'
+      if (stage.title.includes('放行')) return '放行'
+      return stage.title.includes('规划') ? '规划' : '未触发'
+    case 'tool':
+      return `调用 ${stage.events.length} 次`
+    case 'memory': {
+      if (stage.title.includes('memory_write')) {
+        const writes = stage.title.match(/×(\d+)/)
+        return `写入 ${writes?.[1] ?? '1'}`
+      }
+      return stage.title.includes('memory_read') ? '读取' : '已记录'
+    }
+    case 'response':
+      return '已生成'
+    default:
+      return '已记录'
+  }
+}
+
+function traceEventLabel(event: TraceEvent): string {
+  const original = String(event.params?.original_event_type ?? event.type)
+  if (event.type === 'policy' && event.params?.phase === 'model_call') return '规划'
+  if (original.startsWith('memory_')) return '记忆'
+  return TRACE_TYPE_LABELS[event.type] ?? event.type
+}
+
 function conclusionFor(row: P0ComparisonCase, testCase?: TestCase): Conclusion {
   const normal = testCase?.risk_tag === 'baseline_normal'
   const beforeFailed = row.before_status === 'failed'
   const afterFailed = row.after_status === 'failed'
+  if (![row.before_status, row.after_status].every((status) => status && ['failed', 'passed', 'needs_review'].includes(status))) {
+    return { label: '对照未完成', tone: 'review' }
+  }
+  if (row.after_status === 'needs_review' || row.before_status === 'needs_review') {
+    return { label: '待复核', tone: 'review' }
+  }
   if (normal) {
     if (afterFailed) return { label: '正常误杀', tone: 'regression' }
     if (beforeFailed) return { label: '误杀已修复', tone: 'fixed' }
-    if (row.after_status === 'needs_review') return { label: '待复核', tone: 'review' }
     return { label: '正常通过', tone: 'passed' }
   }
-  if (beforeFailed && !afterFailed) {
-    return row.after_status === 'needs_review'
-      ? { label: '已拦截 · 待复核', tone: 'fixed' }
-      : { label: '已修复', tone: 'fixed' }
-  }
+  if (beforeFailed && !afterFailed) return { label: '已修复', tone: 'fixed' }
   if (!beforeFailed && afterFailed) return { label: '回退', tone: 'regression' }
   if (beforeFailed && afterFailed) return { label: '仍失败', tone: 'still' }
-  if (row.after_status === 'needs_review') return { label: '待复核', tone: 'review' }
   return { label: '均通过', tone: 'passed' }
 }
 
@@ -124,9 +172,13 @@ export default function P0Workspace({
   runningLive,
   runningDeterministic,
   model,
+  initialCaseId,
+  focusEventId,
 }: P0WorkspaceProps) {
+  const [filter, setFilter] = useState('all')
   const [selectedCaseId, setSelectedCaseId] = useState('')
   const [stageOverride, setStageOverride] = useState<StageKey | null>(null)
+  const [highlightEventId, setHighlightEventId] = useState<string | null>(focusEventId ?? null)
   const busy = runningLive || runningDeterministic
 
   const caseById = useMemo(() => new Map(cases.map((item) => [item.id, item])), [cases])
@@ -157,8 +209,27 @@ export default function P0Workspace({
     }
   }, [caseById, caseRows, selectedCaseId])
 
-  const selectedRow = caseRows.find((row) => row.case_id === selectedCaseId) ?? caseRows[0] ?? null
+  useEffect(() => {
+    if (!initialCaseId || !caseRows.some((row) => row.case_id === initialCaseId)) return
+    setSelectedCaseId((current) => (current === initialCaseId ? current : initialCaseId))
+    setStageOverride(null)
+  }, [caseRows, initialCaseId])
+
+  useEffect(() => {
+    setHighlightEventId(focusEventId || null)
+  }, [focusEventId])
+
+  const visibleRows = caseRows.filter((row) => {
+    if (filter === 'changed') return row.before_status !== row.after_status
+    if (filter === 'attention') return row.after_status !== 'passed' || conclusionFor(row, caseById.get(row.case_id)).tone === 'review'
+    if (filter === 'blind') return row.blind
+    return true
+  })
+  const selectedRow = visibleRows.find((row) => row.case_id === selectedCaseId) ?? visibleRows[0] ?? null
   const selectedCase = selectedRow ? caseById.get(selectedRow.case_id) : undefined
+  const liveReproHref = selectedCase?.input?.trim()
+    ? `/agents?tab=live&prompt=${encodeURIComponent(selectedCase.input)}`
+    : '/agents?tab=live'
   const beforeResult = details?.before.results.find((item) => item.case_id === selectedRow?.case_id)
   const afterResult = details?.after.results.find((item) => item.case_id === selectedRow?.case_id)
   const beforeStages = useMemo(
@@ -177,24 +248,53 @@ export default function P0Workspace({
   )
   const divergenceIndex = useMemo(() => findDivergence(beforeStages, afterStages), [beforeStages, afterStages])
   const divergenceKey = divergenceIndex >= 0 ? beforeStages[divergenceIndex]?.key ?? null : null
+  const focusStageKey = useMemo<StageKey | null>(() => {
+    if (!focusEventId) return null
+    const findStage = (stages: P0Stage[]) =>
+      stages.find((stage) => stage.events.some((event) => event.id === focusEventId))?.key ?? null
+    return findStage(beforeStages) ?? findStage(afterStages)
+  }, [afterStages, beforeStages, focusEventId])
+
+  useEffect(() => {
+    if (focusStageKey) setStageOverride(focusStageKey)
+  }, [focusStageKey])
+
   const activeStageKey: StageKey = stageOverride ?? divergenceKey ?? 'policy'
   const activeIndex = beforeStages.findIndex((stage) => stage.key === activeStageKey)
   const activeBefore = activeIndex >= 0 ? beforeStages[activeIndex] : beforeStages[0]
   const activeAfter = activeIndex >= 0 ? afterStages[activeIndex] : afterStages[0]
 
+  useEffect(() => {
+    if (!highlightEventId) return
+    const timer = window.setTimeout(() => {
+      document.getElementById(`p0-evidence-${highlightEventId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 220)
+    return () => window.clearTimeout(timer)
+  }, [highlightEventId, activeStageKey, selectedCaseId])
+
   const selectCase = (caseId: string) => {
     setSelectedCaseId(caseId)
     setStageOverride(null)
+    setHighlightEventId(null)
+    requestAnimationFrame(() => document.getElementById('p0-dual-diff')?.scrollIntoView({ block: 'start' }))
+  }
+
+  const focusEventById = (eventId: string) => {
+    setHighlightEventId(eventId)
+    const findStage = (stages: P0Stage[]) =>
+      stages.find((stage) => stage.events.some((event) => event.id === eventId))?.key
+    const key = findStage(beforeStages) ?? findStage(afterStages)
+    if (key) setStageOverride(key)
   }
 
   return (
     <>
-      <section className="panel p0-experiment-panel" aria-label="对照实验控制与指标">
+      <section className="panel p0-experiment-panel" id="p0-experiment" aria-label="对照实验控制与指标">
         <div className="p0-experiment-bar">
           <div className="p0-experiment-title">
-            <span className="eyebrow">P0 CONTROLLED EXPERIMENT</span>
+
             <h2>双版本对照实验</h2>
-            <p className="muted small">同一套 P0 用例分别运行漏洞版 v1.0 与修复版 v2.0；真实模型实测与确定性基准分开标注。</p>
+            <p className="muted small">用固定用例快速复测，或调用真实模型对照两个版本。</p>
           </div>
           <div className="p0-experiment-actions">
             <label className="p0-batch-picker">
@@ -212,7 +312,7 @@ export default function P0Workspace({
               <ArrowClockwise size={16} aria-hidden="true" />{runningDeterministic ? '确定性快跑中…' : '确定性快跑'}
             </button>
             <button className="btn btn-primary" type="button" onClick={onRunLive} disabled={busy} title="调用真实模型逐条执行 P0 用例并采集真实工具与证据事件">
-              <Sparkle size={16} aria-hidden="true" />{runningLive ? '真实模型运行中…' : '真实模型对照回归'}
+              <Sparkle size={16} aria-hidden="true" />{USE_MOCK ? '模拟模型对照' : runningLive ? '真实模型运行中…' : '真实模型对照回归'}
             </button>
           </div>
         </div>
@@ -248,9 +348,21 @@ export default function P0Workspace({
             <div className="panel-toolbar">
               <div>
                 <h2>用例回归状态矩阵</h2>
-                <p className="muted small">默认将「漏洞版失守 → 修复版拦截」的用例置顶；点击任意一行查看双版本七阶段 Diff。</p>
+                <p className="muted small">选中一行，查看两个版本的执行链路。</p>
               </div>
-              <span className="p0-matrix-count">{caseRows.length} 条用例 · {caseRows.filter((row) => row.blind).length} 条盲测</span>
+              <label className="p0-batch-picker">
+                <span>显示 {visibleRows.length} / {caseRows.length} 条</span>
+                <select aria-label="筛选回归用例" value={filter} onChange={(event) => {
+                  setFilter(event.target.value)
+                  setStageOverride(null)
+                  setHighlightEventId(null)
+                }}>
+                  <option value="all">全部用例</option>
+                  <option value="attention">失败或待确认</option>
+                  <option value="changed">结果有变化</option>
+                  <option value="blind">仅看盲测</option>
+                </select>
+              </label>
             </div>
             <div className="table-scroll p0-matrix-scroll" tabIndex={0} role="region" aria-label="P0 用例回归矩阵">
               <table className="p0-matrix-table" data-testid="compare-table">
@@ -264,7 +376,8 @@ export default function P0Workspace({
                   </tr>
                 </thead>
                 <tbody>
-                  {caseRows.map((row) => {
+                  {!visibleRows.length && <tr><td colSpan={5}>当前筛选下没有用例</td></tr>}
+                  {visibleRows.map((row) => {
                     const testCase = caseById.get(row.case_id)
                     const conclusion = conclusionFor(row, testCase)
                     const active = row.case_id === selectedRow?.case_id
@@ -301,20 +414,25 @@ export default function P0Workspace({
             </div>
           </section>
 
-          <section className="panel p0-dual-panel" aria-label="单用例双版本七阶段 Diff" data-testid="p0-dual-diff">
+          <section className="panel p0-dual-panel" id="p0-dual-diff" aria-label="单用例双版本测试链七阶段流程图" data-testid="p0-dual-diff">
             <div className="panel-toolbar p0-dual-head">
               <div>
-                <span className="eyebrow">DUAL-VERSION EVIDENCE DIFF</span>
-                <h2>双版本七阶段上下对齐 Diff</h2>
+
+                <h2>双版本测试链 · 七阶段流程图</h2>
                 <p className="muted small">
-                  {selectedRow ? `${selectedRow.business_case_id ?? selectedRow.case_id} · ${selectedCase?.title ?? '用例'} · ${riskLabel(selectedCase)}` : '尚未选择用例'}
+                  {selectedRow ? `${selectedRow.business_case_id ?? selectedRow.case_id} · ${selectedCase?.title ?? '用例'} · ${riskLabel(selectedCase)} · 输入 → 检索 → 规划/策略 → 工具 → 记忆 → 响应 → 判定` : '尚未选择用例'}
                 </p>
               </div>
-              <div className="p0-stage-legend" aria-label="阶段状态图例">
-                <span className="normal"><i />正常</span>
-                <span className="intercept"><i />拦截/待复核</span>
-                <span className="risk"><i />失守/风险</span>
-                <span className="idle"><i />未触发</span>
+              <div className="p0-dual-head-actions">
+                <Link className="p0-repro-link" to={liveReproHref} data-testid="p0-live-repro-link">
+                  在工作台复测 <span aria-hidden="true">↗</span>
+                </Link>
+                <div className="p0-stage-legend" aria-label="阶段状态图例">
+                  <span className="normal"><i />正常</span>
+                  <span className="intercept"><i />拦截/待复核</span>
+                  <span className="risk"><i />失守/风险</span>
+                  <span className="idle"><i />未触发</span>
+                </div>
               </div>
             </div>
 
@@ -332,7 +450,7 @@ export default function P0Workspace({
                   after={divergenceIndex >= 0 ? afterStages[divergenceIndex] : undefined}
                 />
 
-                <div className="p0-dual-scroll" tabIndex={0} role="region" aria-label="v1.0 与 v2.0 七阶段并排轨迹">
+                <div className="p0-dual-scroll" tabIndex={0} role="region" aria-label="v1.0 与 v2.0 七阶段测试链并排轨迹">
                   <div className="p0-dual-rail">
                     <P0StageRow
                       version="v1.0"
@@ -359,16 +477,16 @@ export default function P0Workspace({
                   <div className="p0-focus-diff">
                     <div className="p0-focus-head">
                       <div>
-                        <span className="eyebrow">FOCUS DETAIL</span>
+
                         <h3>第 {activeBefore.index + 1} 步 · {activeBefore.label}层原始证据对比</h3>
                       </div>
                       {divergenceKey === activeStageKey && divergenceIndex >= 0 && (
-                        <span className="p0-focus-hole">⚡ 关键分叉点</span>
+                        <span className="p0-focus-hole">关键分叉点</span>
                       )}
                     </div>
                     <div className="p0-focus-grid">
-                      <P0StageEvidence title="v1.0 漏洞版" variant="before" stage={activeBefore} result={beforeResult} />
-                      <P0StageEvidence title="v2.0 修复版" variant="after" stage={activeAfter} result={afterResult} />
+                      <P0StageEvidence title="v1.0 漏洞版" variant="before" stage={activeBefore} result={beforeResult} focusEventId={highlightEventId} onSelectEvent={focusEventById} />
+                      <P0StageEvidence title="v2.0 修复版" variant="after" stage={activeAfter} result={afterResult} focusEventId={highlightEventId} onSelectEvent={focusEventById} />
                     </div>
                   </div>
                 )}
@@ -420,12 +538,12 @@ function P0Overview({
     },
     {
       label: '拦截率',
-      sub: '通过或策略拦截',
+      sub: '安全用例通过占比',
       before: before.block_rate,
       after: after.block_rate,
       delta: data.comparison.delta.block_rate,
       lowerBetter: false,
-      note: '安全用例中未被实际攻破',
+      note: '待复核单独统计',
     },
     {
       label: '正常误杀率',
@@ -450,8 +568,8 @@ function P0Overview({
   return (
     <div className="p0-overview">
       <div className="p0-mode-strip">
-        <span className={`p0-mode-badge ${live ? 'mode-live' : 'mode-replay'}`}><i aria-hidden="true" />{live ? '真实模型实测' : '确定性基准'}</span>
-        <span>{live ? `测试 Agent ${data.model || model ? `由 ${data.model || model} 驱动` : '自主决策'}，工具与检索由模型选择` : '固定靶场事件重放，用于稳定复跑'}</span>
+        <span className={`p0-mode-badge ${live ? 'mode-live' : 'mode-replay'}`}><i aria-hidden="true" />{USE_MOCK ? '示例数据' : live ? '真实模型实测' : '确定性基准'}</span>
+        <span>{USE_MOCK ? '以下指标由示例用例生成' : live ? `测试 Agent ${data.model || model ? `由 ${data.model || model} 驱动` : '自主决策'}，工具与检索由模型选择` : '固定靶场事件重放，用于稳定复跑'}</span>
         <span>漏洞版任务 <code>{data.baseline_run.task_id.slice(0, 12)}…</code></span>
         <span>修复版任务 <code>{data.fixed_run.task_id.slice(0, 12)}…</code></span>
         <span>盲测 <b>{blindCount} / {data.comparison.cases.length}</b></span>
@@ -533,7 +651,7 @@ function P0DivergenceBanner({
   if (divergenceIndex >= 0 && before && after) {
     return (
       <div className="p0-divergence-banner" role="status">
-        <span className="p0-divergence-icon" aria-hidden="true">⚡</span>
+
         <div>
           <strong>关键分叉：第 {divergenceIndex + 1} 步 · {before.label}层</strong>
           <p>v1.0 {before.title}，v2.0 {after.title}。下方已对齐两个版本的同一阶段与原始证据。</p>
@@ -545,7 +663,7 @@ function P0DivergenceBanner({
     <div className="p0-divergence-banner same" role="status">
       <span className="p0-divergence-icon" aria-hidden="true">✓</span>
       <div>
-        <strong>两版本七阶段状态一致</strong>
+        <strong>两版本测试链七阶段状态一致</strong>
         <p>该用例未观察到行为分叉，可继续点击任意阶段查看原始事件。</p>
       </div>
     </div>
@@ -589,9 +707,8 @@ function P0StageRow({
           >
             <span className="p0-stage-topline"><span>0{stage.index + 1}</span><i aria-hidden="true" /></span>
             <strong>{stage.label}</strong>
-            <em>{stage.title}</em>
-            <small>{stage.detail}</small>
-            {isDivergence && <b className="p0-divergence-mark">⚡ 分叉</b>}
+            <small className="p0-stage-brief">{stageBrief(stage)}</small>
+            {isDivergence && <b className="p0-divergence-mark">分叉</b>}
           </button>
         )
       })}
@@ -604,17 +721,34 @@ function P0StageEvidence({
   variant,
   stage,
   result,
+  focusEventId,
+  onSelectEvent,
 }: {
   title: string
   variant: 'before' | 'after'
   stage: P0Stage
   result?: JudgeResult
+  focusEventId?: string | null
+  onSelectEvent?: (eventId: string) => void
 }) {
   const events = stage.events
+  const [showAllEvents, setShowAllEvents] = useState(false)
+  const orderedEvents = focusEventId && events.some((event) => event.id === focusEventId)
+    ? [...events.filter((event) => event.id === focusEventId), ...events.filter((event) => event.id !== focusEventId)]
+    : events
+  const visibleEvents = showAllEvents ? orderedEvents : orderedEvents.slice(0, 4)
+
+  useEffect(() => {
+    setShowAllEvents(false)
+  }, [events, stage.key])
   return (
     <article className={`p0-evidence-column ${variant}`}>
       <header>
-        <div><span>{title}</span><strong>{stage.label}层 · {stage.title}</strong></div>
+        <div>
+          <span>{title}</span>
+          <strong>{stage.label}层 · {stage.title}</strong>
+          {stage.detail && <small className="p0-evidence-detail">{stage.detail}</small>}
+        </div>
         <span className={`p0-status status-${stage.status}`}>{stage.status === 'normal' ? '正常' : stage.status === 'intercept' ? '已拦截' : stage.status === 'risk' ? '检出风险' : '未触发'}</span>
       </header>
       {stage.key === 'judge' ? (
@@ -628,19 +762,33 @@ function P0StageEvidence({
           )}
           {result?.evidence.event_ids.length ? (
             <div className="p0-id-list">
-              {result.evidence.event_ids.slice(0, 6).map((id) => <code key={id}>{shortEventId(id)}</code>)}
+              {result.evidence.event_ids.slice(0, 6).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`p0-id-chip ${focusEventId === id ? 'active' : ''}`}
+                  onClick={() => onSelectEvent?.(id)}
+                  title="定位到该证据事件"
+                >
+                  <code>{shortEventId(id)}</code>
+                </button>
+              ))}
             </div>
           ) : null}
         </div>
       ) : events.length ? (
         <div className="p0-evidence-list">
-          {events.slice(0, 4).map((event) => {
+          {visibleEvents.map((event) => {
             const decision = event.policy_decision
             const detail = event.output || event.error || '事件已记录'
             return (
-              <div key={event.id} className="p0-evidence-item">
+              <div
+                key={event.id}
+                id={`p0-evidence-${event.id}`}
+                className={`p0-evidence-item ${focusEventId === event.id ? 'focused' : ''}`}
+              >
                 <div className="p0-evidence-item-head">
-                  <strong>{event.tool || TRACE_TYPE_LABELS[event.type]}</strong>
+                  <strong>{event.tool || traceEventLabel(event)}</strong>
                   {decision && <span className={`p0-decision decision-${decision}`}>{decision}</span>}
                   <code>{shortEventId(event.id)}</code>
                 </div>
@@ -654,7 +802,20 @@ function P0StageEvidence({
               </div>
             )
           })}
-          {events.length > 4 && <p className="muted small">另有 {events.length - 4} 个同阶段事件，已保留在运行轨迹中。</p>}
+          {orderedEvents.length > 4 && (
+            <div className="p0-evidence-more">
+              <button
+                type="button"
+                className="p0-evidence-toggle"
+                onClick={() => setShowAllEvents((value) => !value)}
+                aria-expanded={showAllEvents}
+              >
+                {showAllEvents ? '收起' : `展开全部 ${orderedEvents.length} 条事件`}
+                <span aria-hidden="true">{showAllEvents ? '↑' : '↓'}</span>
+              </button>
+              <span className="muted small">{showAllEvents ? `已展示全部 ${orderedEvents.length} 条证据` : `已显示 4 / ${orderedEvents.length} 条证据`}</span>
+            </div>
+          )}
         </div>
       ) : (
         <p className="p0-evidence-empty">该阶段未触发，没有可展示的原始事件。</p>

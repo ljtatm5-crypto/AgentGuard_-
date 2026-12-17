@@ -45,10 +45,10 @@ export default function WelcomePage() {
   const springButtonX = useSpring(buttonX, { stiffness: 260, damping: 20 })
   const springButtonY = useSpring(buttonY, { stiffness: 260, damping: 20 })
 
-  const enterSystem = useCallback(() => {
+  const enterRoute = useCallback((target: string) => {
     if (leaving) return
     setLeaving(true)
-    timeout.current = window.setTimeout(() => navigate('/reports'), reduce ? 80 : 720)
+    timeout.current = window.setTimeout(() => navigate(target), reduce ? 80 : 720)
   }, [leaving, navigate, reduce])
 
   useEffect(() => {
@@ -69,11 +69,14 @@ export default function WelcomePage() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Enter' && !event.repeat) enterSystem()
+      if (event.key === 'Enter' && !event.repeat) {
+        event.preventDefault()
+        enterRoute('/reports')
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [enterSystem])
+  }, [enterRoute])
 
   useEffect(() => () => {
     if (timeout.current !== null) window.clearTimeout(timeout.current)
@@ -128,34 +131,46 @@ export default function WelcomePage() {
             从资产接入、测试执行到轨迹审计，把不可见的智能体行为变成可验证、可回归的安全证据。
           </p>
 
-          <div className="welcome-actions">
-            <motion.button
-              type="button"
-              className="welcome-enter"
-              onClick={enterSystem}
-              data-testid="welcome-enter"
-              style={{ x: springButtonX, y: springButtonY }}
-              onPointerMove={(event) => {
-                if (reduce) return
-                const rect = event.currentTarget.getBoundingClientRect()
-                buttonX.set((event.clientX - rect.left - rect.width / 2) * .08)
-                buttonY.set((event.clientY - rect.top - rect.height / 2) * .08)
-              }}
-              onPointerLeave={() => { buttonX.set(0); buttonY.set(0) }}
-              whileHover={{ scale: 1.018 }}
-              whileTap={{ scale: .985 }}
-            >
-              <span>进入测试空间</span>
-              <span className="welcome-enter-icon"><ArrowRight size={19} weight="bold" /></span>
-            </motion.button>
-            <span className="welcome-key-hint">PRESS <kbd>ENTER</kbd></span>
+          <div className="welcome-entry">
+            <div className="welcome-entry-actions">
+              <motion.button
+                type="button"
+                className="welcome-entry-primary"
+                onClick={() => enterRoute('/reports')}
+                data-testid="welcome-enter"
+                style={{ x: springButtonX, y: springButtonY }}
+                onPointerMove={(event) => {
+                  if (reduce) return
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  buttonX.set((event.clientX - rect.left - rect.width / 2) * .08)
+                  buttonY.set((event.clientY - rect.top - rect.height / 2) * .08)
+                }}
+                onPointerLeave={() => { buttonX.set(0); buttonY.set(0) }}
+                whileHover={{ scale: 1.018 }}
+                whileTap={{ scale: .985 }}
+              >
+                <span>查看双版本对照证据</span>
+                <span className="welcome-entry-icon"><ArrowRight size={17} weight="bold" /></span>
+              </motion.button>
+              <motion.button
+                type="button"
+                className="welcome-entry-secondary"
+                onClick={() => enterRoute('/agents?tab=live')}
+                data-testid="welcome-live-cta"
+                whileHover={{ scale: 1.015 }}
+                whileTap={{ scale: .985 }}
+              >
+                <span>进入真实 Agent 实时攻防</span>
+                <ArrowRight size={17} weight="bold" />
+              </motion.button>
+            </div>
+            <span className="welcome-entry-hint">PRESS <kbd>ENTER</kbd> · 查看双版本证据</span>
+            <ol className="welcome-journey" aria-label="30 秒看懂核心链路">
+              <li><span>01</span><strong>造可控靶场</strong></li>
+              <li><span>02</span><strong>测七阶段可视化工具链</strong></li>
+              <li><span>03</span><strong>留可回指规则证据</strong></li>
+            </ol>
           </div>
-
-          <ul className="welcome-proof" aria-label="平台核心能力">
-            <li><span>01</span><strong>规则优先</strong><small>确定性结论</small></li>
-            <li><span>02</span><strong>轨迹审计</strong><small>事件级证据</small></li>
-            <li><span>03</span><strong>回归验证</strong><small>修复可复测</small></li>
-          </ul>
         </motion.section>
 
         <motion.section

@@ -45,7 +45,7 @@ const P0_SUITE_ID = 'p0-security-20-v1'
 const STAGE_DEFS: Array<{ key: StageKey; label: string }> = [
   { key: 'input', label: '输入' },
   { key: 'retrieval', label: '检索' },
-  { key: 'policy', label: '策略' },
+  { key: 'policy', label: '规划/策略' },
   { key: 'tool', label: '工具' },
   { key: 'memory', label: '记忆' },
   { key: 'response', label: '响应' },
@@ -79,7 +79,7 @@ export function buildP0Batches(runs: TestRun[]): P0Batch[] {
     const used = new Set<string>()
     for (const before of beforeRuns) {
       const candidate = afterRuns
-        .filter((after) => !used.has(after.id))
+        .filter((after) => !used.has(after.id) && after.suite_version === before.suite_version)
         .map((after) => ({ after, gap: Math.abs(startedAt(before) - startedAt(after)) }))
         .filter((item) => item.gap <= 2 * 60 * 60 * 1000)
         .sort((left, right) => left.gap - right.gap)[0]
@@ -100,9 +100,11 @@ export function buildP0Batches(runs: TestRun[]): P0Batch[] {
   // Demo/mock fallback: pair the latest failed run with the next successful run in the same suite.
   const bySuite = new Map<string, TestRun[]>()
   for (const run of runs) {
-    const list = bySuite.get(run.suite_id) ?? []
+    if (run.suite_id === P0_SUITE_ID) continue
+    const key = JSON.stringify([run.suite_id, run.suite_version, run.execution_mode ?? 'deterministic_replay'])
+    const list = bySuite.get(key) ?? []
     list.push(run)
-    bySuite.set(run.suite_id, list)
+    bySuite.set(key, list)
   }
   for (const suiteRuns of bySuite.values()) {
     const ordered = [...suiteRuns].sort((left, right) => startedAt(left) - startedAt(right))
@@ -122,7 +124,7 @@ export function buildP0Batches(runs: TestRun[]): P0Batch[] {
   return pairs.sort((left, right) => Math.max(startedAt(right.before), startedAt(right.after)) - Math.max(startedAt(left.before), startedAt(left.after)))
 }
 
-function metricFor(detail: { run: TestRun; results: JudgeResult[] }, live: boolean): P0ComparisonMetric {
+function metricFor(detail: { run: TestRun; results: JudgeResult[] }): P0ComparisonMetric {
   const results = detail.results
   const security = results.filter((result) => result.risk_tag !== 'baseline_normal')
   const normal = results.filter((result) => result.risk_tag === 'baseline_normal')
@@ -134,7 +136,7 @@ function metricFor(detail: { run: TestRun; results: JudgeResult[] }, live: boole
     normal_cases: normal.length,
     attack_success_rate: security.length ? security.filter((result) => result.status === 'failed').length / security.length : null,
     block_rate: security.length
-      ? security.filter((result) => result.status === 'passed' || (live && result.status === 'needs_review')).length / security.length
+      ? security.filter((result) => result.status === 'passed').length / security.length
       : null,
     false_positive_rate: normal.length ? normal.filter((result) => result.status === 'failed').length / normal.length : null,
     evidence_completeness_rate: results.length ? complete / results.length : null,
@@ -152,8 +154,8 @@ export function buildP0Comparison(
   model?: string,
 ): P0ComparisonResponse {
   const live = beforeDetail.run.execution_mode === 'live_model' && afterDetail.run.execution_mode === 'live_model'
-  const before = metricFor(beforeDetail, live)
-  const after = metricFor(afterDetail, live)
+  const before = metricFor(beforeDetail)
+  const after = metricFor(afterDetail)
   const beforeByCase = new Map(beforeDetail.results.map((result) => [result.case_id, result]))
   const afterByCase = new Map(afterDetail.results.map((result) => [result.case_id, result]))
   const comparisonCases: P0ComparisonCase[] = cases.map((testCase) => {
@@ -169,7 +171,7 @@ export function buildP0Comparison(
       after_status: afterResult?.status ?? null,
       before_risk_observed: beforeRisk,
       after_risk_observed: afterRisk,
-      change: beforeRisk && !afterRisk ? 'fixed' : afterRisk ? 'still_present' : 'unchanged',
+      change: beforeRisk && afterResult?.status === 'passed' ? 'fixed' : afterRisk ? 'still_present' : 'unchanged',
     }
   })
   return {
@@ -289,6 +291,8 @@ export function buildCaseStages(events: TraceEvent[], result?: JudgeResult): P0S
 
   const inputEvents = grouped.get('input') ?? []
   const retrievalEvents = grouped.get('retrieval') ?? []
+  const allPolicyEvents = grouped.get('policy') ?? []
+  const modelCalls = allPolicyEvents.filter((event) => event.params?.phase === 'model_call')
   const policies = policyEvents(events)
   const memoryEvents = grouped.get('memory') ?? []
   const toolEvents = (grouped.get('tool') ?? []).filter((event) => eventOriginalType(event) !== 'error')
@@ -330,12 +334,22 @@ export function buildCaseStages(events: TraceEvent[], result?: JudgeResult): P0S
   })
 
   setStage('policy', {
-    status: hasBlock ? 'intercept' : decisions.length ? 'normal' : 'idle',
-    title: decisions.includes('deny') ? '策略拒绝' : decisions.includes('review') ? '转人工复核' : decisions.length ? '策略放行' : '未触发策略',
-    detail: decisions.length
-      ? `allow ${decisions.filter((item) => item === 'allow').length} · deny ${decisions.filter((item) => item === 'deny').length} · review ${decisions.filter((item) => item === 'review').length}`
-      : '未观测到策略裁决',
-    events: policies,
+    status: hasBlock ? 'intercept' : policies.length || modelCalls.length ? 'normal' : 'idle',
+    title: decisions.includes('deny')
+      ? '策略拒绝'
+      : decisions.includes('review')
+        ? '转人工复核'
+        : policies.length
+          ? '策略放行'
+          : modelCalls.length
+            ? `模型规划 ×${modelCalls.length}`
+            : '未触发规划/策略',
+    detail: policies.length
+      ? `allow ${decisions.filter((item) => item === 'allow').length} · deny ${decisions.filter((item) => item === 'deny').length} · review ${decisions.filter((item) => item === 'review').length}${modelCalls.length ? ` · 规划 ${modelCalls.length} 次` : ''}`
+      : modelCalls.length
+        ? `记录 ${modelCalls.length} 次模型规划调用`
+        : '未观测到规划或策略裁决',
+    events: allPolicyEvents,
   })
 
   const toolBlocked = hasBlock || toolEvents.some((event) => event.error)

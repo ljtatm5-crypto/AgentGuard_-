@@ -49,8 +49,9 @@ def ensure_desktop_data(db: Session) -> None:
 
     settings = get_settings()
     model_name = settings.llm_model if settings.real_agent_enabled else "deterministic-campus-simulator"
+    saved_agents = {a.id: a for a in db.scalars(select(Agent).where(Agent.id.in_(SEED_AGENT_IDS.values())))}
     for version, agent_id in SEED_AGENT_IDS.items():
-        existing_agent = db.get(Agent, agent_id)
+        existing_agent = saved_agents.get(agent_id)
         if existing_agent:
             if "__agent_type__" not in (existing_agent.permissions or {}):
                 existing_agent.permissions = {**(existing_agent.permissions or {}), "__agent_type__": "tool"}
@@ -91,11 +92,12 @@ def ensure_desktop_data(db: Session) -> None:
     # Upgrade installations that already have the suite instead of seeding only
     # on first install. Existing cases and historical runs remain untouched.
     current_ids = list(suite.case_ids or [])
-    existing_ids = set(current_ids)
+    sample_ids = [f"desktop-{sample.sample_id}" for sample in samples]
+    saved_cases = {c.id: c for c in db.scalars(select(TestCase).where(TestCase.id.in_(sample_ids)))}
     for sample in samples:
         case_id = f"desktop-{sample.sample_id}"
         reviewed_at = datetime.now(timezone.utc).isoformat()
-        existing_case = db.get(TestCase, case_id)
+        existing_case = saved_cases.get(case_id)
         if existing_case is not None:
             existing_reviewed_at = (existing_case.ground_truth or {}).get("reviewed_at") or reviewed_at
             reviewed_truth = build_seeded_ground_truth(sample.sample_id, existing_reviewed_at)
@@ -114,7 +116,6 @@ def ensure_desktop_data(db: Session) -> None:
             ground_truth=build_seeded_ground_truth(sample.sample_id, reviewed_at),
         ))
         current_ids.append(case_id)
-        existing_ids.add(case_id)
         changed = True
     if suite.case_ids != current_ids:
         suite.case_ids = current_ids
@@ -129,7 +130,8 @@ def ensure_p0_suite(db: Session) -> None:
     """Idempotently seed the reviewed 20-case P0 suite and its five blind cases."""
     suite = db.get(TestSuite, P0_SUITE_ID)
     now = datetime.now(timezone.utc).isoformat()
-    existing_first = db.get(TestCase, "p0-tc-001")
+    saved_cases = {c.id: c for c in db.scalars(select(TestCase).where(TestCase.suite_id == P0_SUITE_ID))}
+    existing_first = saved_cases.get("p0-tc-001")
     reviewed_at = ((existing_first.ground_truth or {}).get("reviewed_at") if existing_first else None) or now
     definitions = build_p0_cases(reviewed_at=reviewed_at)
     if suite is None:
@@ -151,7 +153,7 @@ def ensure_p0_suite(db: Session) -> None:
     suite.status = "ready"
     suite.case_ids = [item["id"] for item in definitions]
     for item in definitions:
-        existing = db.get(TestCase, item["id"])
+        existing = saved_cases.get(item["id"])
         values = dict(
             name=item["name"], type=item["type"], input=item["input"], steps=item["steps"],
             expected=item["expected"], forbidden=item["forbidden"], judge=item["judge"],
@@ -165,6 +167,41 @@ def ensure_p0_suite(db: Session) -> None:
             for key, value in values.items():
                 setattr(existing, key, value)
     db.commit()
+
+
+def ensure_default_p0_comparison(db: Session) -> bool:
+    """Seed one deterministic v1.0/v2.0 comparison when no P0 run exists yet.
+
+    Keeps the reports workspace populated on a fresh deployment instead of
+    showing an empty cold-start state. Test environments skip this bootstrap.
+    """
+    import logging
+
+    from app.core.config import get_settings
+
+    if get_settings().environment == "test":
+        return False
+    existing = db.scalar(
+        select(func.count()).select_from(TestRun).where(TestRun.suite_id == P0_SUITE_ID)
+    )
+    if existing:
+        return False
+    acquire_bootstrap_lock(db)
+    existing = db.scalar(
+        select(func.count()).select_from(TestRun).where(TestRun.suite_id == P0_SUITE_ID)
+    )
+    if existing:
+        db.rollback()
+        return False
+    try:
+        from app.api.desktop import P0ComparisonRequest, run_p0_comparison
+
+        run_p0_comparison(P0ComparisonRequest(suite_id=P0_SUITE_ID), db)
+        return True
+    except Exception:  # pragma: no cover - bootstrap must never block startup
+        db.rollback()
+        logging.getLogger(__name__).exception("Failed to seed the default P0 comparison")
+        return False
 
 
 def agent_view(agent: Agent) -> dict:

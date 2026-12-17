@@ -42,7 +42,7 @@ export { ApiRequestError }
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
 const BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
 const CONTROL_KEY_STORAGE = 'agentguard.controlKey'
-const DASHBOARD_CACHE_STORAGE = 'agentguard.dashboardSnapshot.v1'
+const DASHBOARD_CACHE_STORAGE = 'agentguard.dashboardSnapshot.v2'
 const GET_CACHE_TTL_MS = 15_000
 const getCache = new Map<string, { expiresAt: number; data: unknown }>()
 const inflightGets = new Map<string, Promise<unknown>>()
@@ -70,11 +70,12 @@ const RETRY_DELAY_MS = 400
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit, options?: { fresh?: boolean }): Promise<T> {
   const url = USE_MOCK ? mockApiPath(path) : `${BASE}${apiPath(path)}`
   const method = (init?.method ?? 'GET').toUpperCase()
+  const fresh = Boolean(options?.fresh)
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
     ...(init?.headers as Record<string, string> | undefined),
   }
   const controlKey = getControlKey()
@@ -85,7 +86,7 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
   const cacheKey = `${method}:${url}:${controlKey}`
   if (method === 'GET') {
     const cached = getCache.get(cacheKey)
-    if (cached && cached.expiresAt > Date.now()) return cached.data as T
+    if (!fresh && cached && cached.expiresAt > Date.now()) return cached.data as T
     const pending = inflightGets.get(cacheKey)
     if (pending) return pending as Promise<T>
   }
@@ -93,7 +94,9 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
   const execute = async (): Promise<T> => {
   if (USE_MOCK) await mockRuntimeReady
   let lastError: unknown
-  for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
+  // A lost response does not mean a write failed. Retrying it can create a second batch.
+  const retries = method === 'GET' ? RETRY_LIMIT : 0
+  for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const res = await fetch(url, {
         ...init,
@@ -107,7 +110,7 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
         }))) as { error_code: string; message: string; detail?: Record<string, unknown> }
 
         // 5xx 视为可重试；4xx 直接抛出，交页面展示
-        if (res.status >= 500 && attempt < RETRY_LIMIT) {
+        if (res.status >= 500 && attempt < retries) {
           await sleep(RETRY_DELAY_MS * (attempt + 1))
           continue
         }
@@ -138,7 +141,7 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
       lastError = e
       // ApiRequestError 不重试（契约/业务错误），网络层异常才重试
       if (e instanceof ApiRequestError) throw e
-      if (attempt < RETRY_LIMIT) {
+      if (attempt < retries) {
         await sleep(RETRY_DELAY_MS * (attempt + 1))
         continue
       }
@@ -211,7 +214,7 @@ export const api = {
     }),
 
   /* ---------------- 执行任务（A 提供） ---------------- */
-  listRuns: () => request<TestRun[]>('/runs', schemas.runs),
+  listRuns: (fresh = false) => request<TestRun[]>('/runs', schemas.runs, undefined, { fresh }),
   createRun: (payload: { agent_id: string; suite_id: string }) =>
     request<TestRun>('/runs', schemas.run, {
       method: 'POST',
@@ -246,7 +249,8 @@ export const api = {
     }),
 
   /* ---------------- 缺陷与攻击链（B 提供样本） ---------------- */
-  listFindings: () => request<Finding[]>('/findings', schemas.findings),
+  listFindingSummaries: () => request<Finding[]>('/findings?summary=true', schemas.findings, undefined, { fresh: true }),
+  listFindings: (fresh = false) => request<Finding[]>('/findings', schemas.findings, undefined, { fresh }),
   getFindingChain: (id: string) =>
     request<Finding>(`/findings/${id}/chain`, schemas.finding),
 
@@ -289,7 +293,7 @@ export const api = {
 }
 
 export function readDashboardSnapshot(): DashboardData | null {
-  if (typeof window === 'undefined') return null
+  if (typeof window === 'undefined' || getControlKey() || USE_MOCK) return null
   try {
     const raw = window.localStorage.getItem(DASHBOARD_CACHE_STORAGE)
     if (!raw) return null
@@ -301,7 +305,7 @@ export function readDashboardSnapshot(): DashboardData | null {
 }
 
 export function rememberDashboardSnapshot(data: DashboardData): void {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || getControlKey() || USE_MOCK) return
   try {
     window.localStorage.setItem(DASHBOARD_CACHE_STORAGE, JSON.stringify(data))
   } catch {

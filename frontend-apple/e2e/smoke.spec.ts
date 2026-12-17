@@ -16,7 +16,7 @@ const ROUTES = [
   { path: '/settings', marker: '[data-testid="settings-page"]', name: '设置' },
 ]
 
-const NAV_ROUTES = ROUTES.filter((route) => route.name !== '运行详情')
+const NAV_ROUTES = ROUTES.filter((route) => ['/agents', '/test-suites', '/findings', '/reports'].includes(route.path))
 
 for (const r of ROUTES) {
   test(`路由 ${r.path} 可访问且渲染关键内容`, async ({ page }) => {
@@ -35,11 +35,17 @@ for (const r of ROUTES) {
   })
 }
 
-test('侧边导航可切换到全部页面', async ({ page }) => {
+test('侧边栏与快速前往覆盖全部页面', async ({ page }) => {
   await page.goto('/overview')
-  for (const r of NAV_ROUTES.slice(1)) {
-    await page.locator(`[data-testid="nav-${r.name}"]`).click()
+  for (const r of NAV_ROUTES) {
+    await page.locator(`.sidebar a[href="${r.path}"]`).click()
     await expect(page).toHaveURL(new RegExp(`${r.path}$`))
+  }
+  for (const r of ROUTES.filter((route) => ['/overview', '/runs', '/settings'].includes(route.path))) {
+    await page.getByRole('button', { name: '搜索页面' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: new RegExp('^' + r.name) }).click()
+    await expect(page).toHaveURL(new RegExp(`${r.path}$`))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
   }
 })
 
@@ -101,7 +107,7 @@ test.describe('缺陷列表分页', () => {
       }],
     }))
 
-    await page.route('**/api/v2/findings', (route) => route.fulfill({
+    await page.route('**/api/v2/findings?summary=true', (route) => route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify(findings),

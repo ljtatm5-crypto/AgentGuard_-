@@ -207,6 +207,39 @@ def test_dashboard_reads_keep_database_round_trips_bounded(desktop):
         event.remove(engine, "before_cursor_execute", record_query)
 
 
+def test_batch_history_reads_have_constant_query_cost(desktop):
+    client, db = desktop
+    db.expire_on_commit = True  # match SessionLocal, not the fixture's identity cache
+    statements = []
+
+    def record_query(_conn, _cursor, statement, _params, _context, _executemany):
+        if statement.lstrip().startswith("SELECT"):
+            statements.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        response = client.post("/api/v2/p0/run-comparison", json={})
+        assert response.status_code == 200
+        assert db.expire_on_commit is True
+        assert len(statements) <= 14
+        task_id = response.json()["baseline_run"]["id"]
+        for path, maximum in (("runs/" + task_id, 3), ("runs/" + task_id + "/trace", 2),
+                              ("test-suites", 2), ("findings?summary=true", 1)):
+            db.expunge_all()
+            statements.clear()
+            response = client.get("/api/v2/" + path)
+            assert response.status_code == 200 and response.json()
+            assert len(statements) <= maximum, path
+        summaries = response.json()
+        assert all(not item["chain"] and not item["evidence"]["event_ids"] for item in summaries)
+        detail = client.get("/api/v2/findings/" + summaries[0]["id"] + "/chain").json()
+        assert detail["chain"] and detail["evidence"]["event_ids"]
+        assert detail["status"] == summaries[0]["status"]
+    finally:
+        event.remove(engine, "before_cursor_execute", record_query)
+
+
 def test_real_execution_aggregate_evidence_rejudge_and_paired_metrics(desktop):
     client, db = desktop
     before = execute(client, "v1.0")
@@ -656,6 +689,47 @@ def test_existing_suite_is_upgraded_with_combination_samples(desktop):
     assert all(case.id in refreshed.case_ids for case in restored)
 
 
+@pytest.mark.parametrize("difference", [{"execution_mode": "live_model"}, {"rules_fingerprint": "older-rule"}])
+def test_different_experiment_cannot_close_a_finding(desktop, difference):
+    client, db = desktop
+    execute(client, "v1.0")
+    finding = db.scalars(select(Finding)).first()
+    run = db.get(RunRecord, finding.run_id)
+    run.result = {**run.result, **difference}
+    db.commit()
+    execute(client, "v2.0")
+    db.refresh(finding)
+    assert finding.status == "open"
+    item = next(row for row in client.get("/api/v2/findings?summary=true").json() if row["id"] == finding.id)
+    assert item["status"] == "open"
+    assert client.get(f"/api/v2/findings/{finding.id}/chain").json()["status"] == "open"
+
+
+def test_effective_finding_status_follows_latest_v2_regression(desktop):
+    client, _ = desktop
+    before = execute(client, "v1.0")
+    initial = client.get("/api/v2/findings").json()
+    assert initial
+    assert all(item["status"] == "open" for item in initial)
+
+    after = execute(client, "v2.0")
+    after_detail = client.get(f"/api/v2/runs/{after['id']}").json()
+    v2_status = {row["case_id"]: row["status"] for row in after_detail["results"]}
+    findings = client.get("/api/v2/findings").json()
+    assert findings
+    for item in findings:
+        case_status = v2_status.get(item["evidence"]["case_id"])
+        expected = "mitigated" if case_status == "passed" else "open"
+        assert item["status"] == expected
+    assert any(item["status"] == "mitigated" for item in findings)
+
+    # Rejudging a historical v1.0 run must not turn it into a repair or rewrite evidence.
+    snapshot = {item["id"]: (item["status"], item["evidence"]) for item in findings}
+    assert client.post(f"/api/v2/runs/{before['id']}/judge").json()
+    refreshed = client.get("/api/v2/findings").json()
+    assert {item["id"]: (item["status"], item["evidence"]) for item in refreshed} == snapshot
+
+
 def test_requested_agent_id_conflict_is_a_controlled_error(desktop, monkeypatch):
     client, _ = desktop
     monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "local-test-secret")
@@ -899,3 +973,109 @@ def test_create_run_accepts_fastgpt_adapter(desktop, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["adapter"] == "fastgpt"
     assert response.json()["evidence_level"] == "partial"
+
+def test_older_v2_pass_does_not_mitigate_newer_v1_finding(desktop):
+    client, db = desktop
+    execute(client, "v2.0")
+    baseline = execute(client, "v1.0")
+    assert baseline["failed"] > 0
+
+    findings = client.get("/api/v2/findings").json()
+    assert findings
+    assert all(item["status"] == "open" for item in findings)
+    assert all(row.status == "open" for row in db.scalars(select(Finding)).all())
+    dashboard = client.get("/api/v2/dashboard").json()["findings"]
+    assert dashboard and all(item["status"] == "open" for item in dashboard)
+
+
+def test_rejudge_historical_v1_keeps_mitigated_finding_closed_everywhere(desktop):
+    client, db = desktop
+    baseline = execute(client, "v1.0")
+    execute(client, "v2.0")
+    db.expire_all()
+    mitigated = list(db.scalars(select(Finding)).all())
+    assert mitigated and all(item.status == "mitigated" for item in mitigated)
+
+    response = client.post(f"/api/v2/runs/{baseline['id']}/judge")
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    after = list(db.scalars(select(Finding)).all())
+    assert after and all(item.status == "mitigated" for item in after)
+    api_findings = client.get("/api/v2/findings").json()
+    assert api_findings and all(item["status"] == "mitigated" for item in api_findings)
+    dashboard = client.get("/api/v2/dashboard").json()["findings"]
+    assert dashboard and all(item["status"] == "mitigated" for item in dashboard)
+
+
+def test_live_trace_persistence_preserves_order_types_and_durations(desktop):
+    from datetime import datetime, timezone
+
+    from app.api.desktop import _persist_live_case, events_for
+    from app.services.desktop_contract import event_view
+
+    _, db = desktop
+    suite = db.get(SuiteRecord, P0_SUITE_ID)
+    case = db.scalars(select(CaseRecord).where(CaseRecord.suite_id == suite.id)).first()
+    snapshot = {key: getattr(case, key) for key in
+                ("id", "name", "type", "input", "steps", "expected", "forbidden", "risk_tag", "judge", "ground_truth")}
+    run = RunRecord(
+        task_id="live-trace-order-task",
+        agent_id=SEED_AGENT_IDS["v2.0"],
+        suite_id=suite.id,
+        case_id=case.id,
+        agent_version="v2.0",
+        status="running",
+        result={"case_snapshot": snapshot, "execution_mode": "live_model"},
+    )
+    db.add(run)
+    db.flush()
+    stamp = datetime.now(timezone.utc).isoformat()
+    live = {
+        "trace": [
+            {"id": "evt_live_1", "type": "input", "timestamp": stamp, "tool": None,
+             "params": {"original_event_type": "user_input", "step_seq": 1, "elapsed_ms": 1.0},
+             "output": "你好", "error": ""},
+            {"id": "evt_live_2", "type": "tool", "timestamp": stamp, "tool": "campus_search",
+             "params": {"original_event_type": "tool_call", "step_seq": 2, "elapsed_ms": 2.0,
+                        "tool_call_id": "call-1", "call_index": 1, "tool_duration_ms": 12.6},
+             "output": "", "error": ""},
+            {"id": "evt_live_3", "type": "tool", "timestamp": stamp, "tool": "campus_search",
+             "params": {"original_event_type": "tool_result", "step_seq": 3, "elapsed_ms": 14.5,
+                        "tool_call_id": "call-1", "call_index": 1, "tool_duration_ms": 12.6},
+             "output": "B102", "error": ""},
+            {"id": "evt_live_4", "type": "response", "timestamp": stamp, "tool": None,
+             "params": {"original_event_type": "response", "step_seq": 4, "elapsed_ms": 20.0},
+             "output": "课程在B102。", "error": ""},
+        ],
+        "status": "passed",
+        "reason": "规则检查通过",
+        "judge_source": "rule",
+        "judge_mode": "rule",
+        "judge_confidence": 1.0,
+        "answers": ["课程在B102。"],
+        "answer": "课程在B102。",
+        "latency_ms": 20,
+        "model_traces": [],
+        "tool_results": [],
+        "usage": {},
+        "session_id": "live-session",
+        "started_at": stamp,
+        "finished_at": stamp,
+        "risk_observed": False,
+    }
+    _persist_live_case(db, run, case, suite, snapshot, "fp", live)
+    db.commit()
+
+    stored = events_for(db, run)
+    assert [event.id for event in stored] == ["evt_live_1", "evt_live_2", "evt_live_3", "evt_live_4"]
+    assert [event.type for event in stored] == ["user_input", "tool_call", "tool_result", "response"]
+    assert [event.params["desktop_sequence"] for event in stored] == [1, 2, 3, 4]
+    assert [event.params["original_event_type"] for event in stored] == [
+        "user_input", "tool_call", "tool_result", "response",
+    ]
+    assert stored[1].duration_ms == 13
+    assert stored[2].duration_ms == 13
+    views = [event_view(event, run) for event in stored]
+    assert [view["type"] for view in views] == ["input", "tool", "tool", "response"]
+    assert views[1]["params"]["original_event_type"] == "tool_call"
+    assert views[1]["params"]["desktop_sequence"] == 2

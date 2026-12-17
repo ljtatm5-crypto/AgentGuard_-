@@ -130,9 +130,8 @@ export default function AgentsPage() {
     <div className="agents-page">
       <header className="page-head agent-page-head">
         <div>
-          <span className="eyebrow">AGENT WORKSPACE</span>
           <h1>Agent 工作台</h1>
-          <p className="page-desc">统一管理智能体资产、权限和工具，并在同一个工作区直接与测试 Agent（校园助手）对话、调用工具、查看证据链和规则判定。</p>
+          <p className="page-desc">{hubTab === 'live' ? '选择场景或直接提问，查看校园助手调用了哪些工具。' : '选择已接入的智能体，查看权限或启动测试。'}</p>
         </div>
         <div className="page-head-actions agent-hub-actions">
           <div className="agent-hub-tabs" role="tablist" aria-label="Agent 页面视图">
@@ -157,6 +156,15 @@ export default function AgentsPage() {
 
       {hubTab === 'overview' && (
         <>
+      <Link className="agent-live-entry" to="/agents?tab=live" data-testid="agent-live-entry">
+        <span className="agent-live-entry-icon"><Play size={15} weight="fill" /></span>
+        <span className="agent-live-entry-copy">
+          <strong>测试校园助手</strong>
+          <small>用同一问题对比两种策略，查看每一步的执行结果。</small>
+        </span>
+        <span className="agent-live-entry-action">立即进入 <span aria-hidden="true">↗</span></span>
+      </Link>
+
       {connectOpen && (
         <section className="panel connect-panel" id="agent-connect" aria-labelledby="connect-title">
           <div className="connect-head">
@@ -367,7 +375,7 @@ export default function AgentsPage() {
                         {selectedAgent.validate_status === 'validated' ? '已校验' : selectedAgent.validate_status === 'invalid' ? '校验失败' : '校验中'}
                       </span>
                       <Link className="btn btn-primary" to={`/runs?agent=${selectedAgent.id}`}>
-                        启动测试 <ArrowUpRight size={16} />
+                        开始测试 <ArrowUpRight size={16} />
                       </Link>
                     </div>
                   </div>

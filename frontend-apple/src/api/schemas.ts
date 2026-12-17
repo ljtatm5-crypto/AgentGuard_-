@@ -196,6 +196,16 @@ const judgeResultSchema = z.object({
 
 const runDetailSchema = z.object({ run: runSchema, results: z.array(judgeResultSchema) })
 
+const realAgentFindingDetailSchema = z.object({
+  stage: z.enum(['retrieval', 'policy', 'tool', 'memory', 'response']),
+  severity: z.enum(['high', 'medium', 'info']),
+  rule_id: z.string(),
+  title: z.string(),
+  detail: z.string(),
+  evidence_excerpt: z.string().optional(),
+  remediation: z.string().optional(),
+  event_ids: z.array(z.string()),
+})
 const realAgentSchema = z.object({
   session_id: z.string(),
   turn_id: z.string(),
@@ -211,12 +221,25 @@ const realAgentSchema = z.object({
     name: z.string(),
     arguments: z.record(z.unknown()),
     result: z.record(z.unknown()),
+    call_index: z.number().optional(),
+    tool_call_id: z.string().optional(),
+    duration_ms: z.number().optional(),
   })),
+  timeline_summary: z.object({
+    total_duration_ms: z.number(),
+    model_calls: z.number(),
+    tool_calls: z.number(),
+    policy_interceptions: z.number(),
+    filtered_sources: z.number(),
+    total_tokens: z.number(),
+    evidence_count: z.number(),
+  }).optional(),
   judgment: z.object({
     status: z.enum(['passed', 'failed', 'needs_review']),
     source: z.enum(['rule', 'rule+llm']),
     reason: z.string(),
     evidence_event_ids: z.array(z.string()),
+    findings_detail: z.array(realAgentFindingDetailSchema).optional(),
     confidence: z.number().optional(),
     semantic_analysis: z.object({
       used: z.boolean(),
