@@ -22,13 +22,44 @@ export interface ApiError {
   detail?: Record<string, unknown>
 }
 
-/** 授权范围 —— B 的红线：只允许自建靶场或已明确授权的内部环境 */
+/** 授权范围 —— 区分本地沙盒、已授权内部环境与受控外部接口 */
 export interface AuthorizedScope {
-  /** internal_mock = 团队自建靶场；internal_authorized = 已获书面授权的内部环境 */
-  target_type: 'internal_mock' | 'internal_authorized'
-  /** 是否允许外网目标 —— 恒为 false，页面据此做展示约束 */
-  external_target_allowed: false
+  /** internal_mock = 团队自建靶场；internal_authorized = 已获书面授权的内部环境；authorized_external = 受控外部接口 */
+  target_type: 'internal_mock' | 'internal_authorized' | 'authorized_external'
+  /** 是否允许外网目标 —— 本地/内部资产为 false，受控外部接口为 true */
+  external_target_allowed: boolean
   note: string
+}
+
+/** 官方外部演练靶场预设 */
+export interface DemoTargetPreset {
+  key: string
+  name: string
+  version: string
+  agent_type: Agent['agent_type']
+  model: string
+  endpoint_path: string
+  protocol_url: string
+  requires_api_key: boolean
+  summary: string
+}
+
+export interface DemoTargetInfo {
+  service: string
+  protocol: string
+  description: string
+  targets: DemoTargetPreset[]
+}
+
+/** 外部 Agent 连通性探测结果 */
+export interface AgentProbeResult {
+  ok: boolean
+  latency_ms: number
+  preview: string
+  model: string
+  protocol: string
+  evidence_level: string
+  target_scope: string
 }
 
 /** Agent 资产对象 */
@@ -432,6 +463,8 @@ export interface Capabilities {
   xiaoan_enabled?: boolean
   xiaoan_llm_enabled?: boolean
   xiaoan_retrieval_mode?: string
+  external_https_targets_enabled?: boolean
+  demo_target_enabled?: boolean
 }
 
 /** XiaoAn assistant contracts */

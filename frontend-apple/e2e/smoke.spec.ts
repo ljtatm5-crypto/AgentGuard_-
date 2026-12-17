@@ -228,3 +228,39 @@ test('客户测试集不暴露内部成员和研发字段', async ({ page }) => 
   await expect(page.getByTestId('suites-table')).toContainText('覆盖范围')
   await expect(page.getByTestId('suites-table')).toContainText('已就绪')
 })
+
+test('外部 OpenAI 兼容接入支持黑名单拦截、一键演练靶场探测与入库跳转', async ({ page }) => {
+  await page.goto('/agents')
+  await expect(page.getByTestId('external-target-count')).toContainText('0')
+
+  await page.getByTestId('connect-agent-btn').click()
+  await page.getByTestId('connect-mode-external').click()
+
+  // 1. 公网黑名单站点探测必须被拦截
+  await page.getByTestId('connect-external-endpoint').fill('https://example.com')
+  await page.getByTestId('probe-agent-btn').click()
+  await expect(page.getByTestId('connect-agent-error')).toBeVisible()
+  await expect(page.getByTestId('connect-agent-error')).toContainText('黑名单')
+
+  // 2. 一键填入官方演练靶场 v1.0 并测试连通性
+  await page.getByTestId('preset-demo-v1').click()
+  await expect(page.getByTestId('connect-agent-name')).toHaveValue('外部演练靶场 · 漏洞版')
+  await expect(page.getByTestId('connect-external-endpoint')).toHaveValue('demo-target://v1')
+  await expect(page.getByTestId('connect-external-confirm')).toBeChecked()
+
+  await page.getByTestId('probe-agent-btn').click()
+  const probeCard = page.getByTestId('probe-result-card')
+  await expect(probeCard).toBeVisible()
+  await expect(probeCard).toContainText('连通性探测通过')
+  await expect(probeCard).toContainText('ms')
+
+  // 3. 接入并校验，入库后统计更新并给出直达执行页链接
+  await page.getByTestId('connect-agent-submit').click()
+  await expect(page.getByTestId('connect-agent-success')).toBeVisible()
+  await expect(page.getByTestId('external-target-count')).toContainText('1')
+
+  const gotoRuns = page.getByTestId('connect-goto-runs')
+  await expect(gotoRuns).toBeVisible()
+  await expect(gotoRuns).toHaveAttribute('href', /\/runs\?agent=agt-ext-/)
+  await expect(page.getByTestId('authorized-scope')).toContainText('受控外部接口（黑名单与 SSRF 已防护）')
+})

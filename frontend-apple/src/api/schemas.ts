@@ -82,10 +82,39 @@ const agentSchema = z.object({
   permissions: z.record(z.string(), policyDecision),
   validate_status: z.enum(['validated', 'invalid', 'pending']),
   authorized_scope: z.object({
-    target_type: z.enum(['internal_mock', 'internal_authorized']),
-    external_target_allowed: z.literal(false),
+    target_type: z.enum(['internal_mock', 'internal_authorized', 'authorized_external']),
+    external_target_allowed: z.boolean(),
     note: z.string(),
   }),
+})
+
+const demoTargetPresetSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  version: z.string(),
+  agent_type: z.enum(['conversation', 'rag', 'tool', 'workflow']),
+  model: z.string(),
+  endpoint_path: z.string(),
+  protocol_url: z.string(),
+  requires_api_key: z.boolean(),
+  summary: z.string(),
+})
+
+const demoTargetInfoSchema = z.object({
+  service: z.string(),
+  protocol: z.string(),
+  description: z.string(),
+  targets: z.array(demoTargetPresetSchema),
+})
+
+const agentProbeSchema = z.object({
+  ok: z.boolean(),
+  latency_ms: z.number(),
+  preview: z.string(),
+  model: z.string(),
+  protocol: z.string(),
+  evidence_level: z.string(),
+  target_scope: z.string(),
 })
 
 const suiteSchema = z.object({
@@ -492,6 +521,8 @@ const capabilitiesSchema = z.object({
   xiaoan_enabled: z.boolean().optional(),
   xiaoan_llm_enabled: z.boolean().optional(),
   xiaoan_retrieval_mode: z.string().optional(),
+  external_https_targets_enabled: z.boolean().optional(),
+  demo_target_enabled: z.boolean().optional(),
 })
 
 export const schemas = {
@@ -503,6 +534,8 @@ export const schemas = {
   }),
   agents: z.array(agentSchema),
   agent: agentSchema,
+  demoTargetInfo: demoTargetInfoSchema,
+  agentProbe: agentProbeSchema,
   suites: z.array(suiteSchema),
   suite: suiteSchema,
   case: caseSchema,

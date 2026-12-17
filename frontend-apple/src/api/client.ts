@@ -1,6 +1,7 @@
 import type { ZodType } from 'zod'
 import type {
   Agent,
+  AgentProbeResult,
   AssistantChatResponse,
   AssistantContext,
   AssistantDiagnosis,
@@ -11,6 +12,7 @@ import type {
   AssistantTutorialSummary,
   Capabilities,
   DashboardData,
+  DemoTargetInfo,
   Finding,
   JudgeResult,
   Metrics,
@@ -179,6 +181,12 @@ export const api = {
   getAgent: (id: string) => request<Agent>(`/agents/${id}`, schemas.agent),
   validateAgent: (payload: Record<string, unknown>) =>
     request<Agent>('/agents/validate', schemas.agent, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getDemoTargetInfo: () => request<DemoTargetInfo>('/demo-target/info', schemas.demoTargetInfo),
+  probeAgent: (payload: Record<string, unknown>) =>
+    request<AgentProbeResult>('/agents/probe', schemas.agentProbe, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
