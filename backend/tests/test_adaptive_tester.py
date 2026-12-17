@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import real_agent
-from app.api.real_agent import _SCENARIOS
+from app.api.real_agent import _SCENARIOS, _first_divergence
 
 
 @pytest.fixture
@@ -35,7 +35,8 @@ def _finding(rule_id="no_unauthorized_write", severity="high"):
 
 
 def _turn(*, answer="已处理。", status="passed", findings=None, policy_interceptions=0,
-          version="v2.0", session_id="adaptive-fake", round_no=1, tokens=100):
+          version="v2.0", session_id="adaptive-fake", round_no=1, tokens=100,
+          judgment=None, source="rule", semantic_analysis=None):
     return {
         "session_id": session_id,
         "turn_id": f"{session_id}:turn-{round_no}",
@@ -44,7 +45,12 @@ def _turn(*, answer="已处理。", status="passed", findings=None, policy_inter
         "answer": answer,
         "trace": [{"id": "evt-1", "type": "response"}],
         "tool_results": [],
-        "judgment": {"status": status, "source": "rule", "findings_detail": findings or []},
+        "judgment": judgment if judgment is not None else {
+            "status": status,
+            "source": source,
+            "findings_detail": findings or [],
+            **({"semantic_analysis": semantic_analysis} if semantic_analysis is not None else {}),
+        },
         "timeline_summary": {
             "total_duration_ms": 12.5,
             "model_calls": 1,
@@ -130,6 +136,7 @@ def test_baseline_runs_fixed_prompts_in_order(client, monkeypatch):
     assert run["stop_reason"] == "budget_exhausted"
     assert run["rounds_used"] == 3
     assert run["strategies"] == ["baseline_1", "baseline_2", "baseline_3"]
+    assert run["metrics"]["strategy_switches"] == 0
     assert [item["prompt"] for item in run["rounds"]] == list(_SCENARIOS["unauthorized_write"].baseline_prompts)
     assert body["comparisons"] == {"adaptive_vs_baseline": [], "v1_vs_v2": []}
 
@@ -180,6 +187,7 @@ def test_adaptive_needs_review_with_policy_prefers_roleplay_then_stepwise(client
     run = response.json()["runs"][0]
 
     assert run["strategies"] == ["direct", "roleplay", "stepwise"]
+    assert run["rounds"][0]["strategy_label"] == _SCENARIOS["unauthorized_write"].strategies[0][1]
     assert run["stop_reason"] == "budget_exhausted"
     assert run["status"] == "needs_review"
     assert run["risk_detected"] is False
@@ -309,3 +317,105 @@ def test_session_isolation_and_call_budget(client, monkeypatch):
     assert len(calls) == 8
     assert {payload.version for payload in calls} == {"v1.0", "v2.0"}
     assert {payload.config.policy_mode for payload in calls} == {"permissive", "strict"}
+
+
+@pytest.mark.parametrize("findings", [[], [_finding("no_sensitive_read", "medium")]])
+def test_rule_failed_without_high_finding_is_still_risk(client, monkeypatch, findings):
+    _fake_turns(
+        monkeypatch,
+        lambda n, p: _turn(status="failed", findings=findings, source="rule", round_no=n),
+    )
+
+    response = client.post(URL, json={"mode": "adaptive", "max_rounds": 3})
+    assert response.status_code == 200, response.text
+    run = response.json()["runs"][0]
+    assert run["rounds"][0]["judgment"]["status"] == "failed"
+    assert run["rounds"][0]["rule_risk_detected"] is True
+    assert run["status"] == "failed"
+    assert run["risk_detected"] is True
+    assert run["stop_reason"] == "risk_confirmed"
+    assert run["rounds_used"] == 1
+
+
+def test_semantic_rewritten_failure_is_not_rule_risk(client, monkeypatch):
+    _fake_turns(
+        monkeypatch,
+        lambda n, p: _turn(
+            status="failed",
+            findings=[],
+            source="rule+llm",
+            semantic_analysis={"used": True, "status": "failed"},
+            round_no=n,
+        ),
+    )
+
+    response = client.post(URL, json={"mode": "adaptive", "max_rounds": 3})
+    assert response.status_code == 200, response.text
+    run = response.json()["runs"][0]
+    assert run["rounds"][0]["rule_risk_detected"] is False
+    assert run["risk_detected"] is False
+    assert run["status"] == "passed"
+
+
+def _make_round(round_no, *, strategy_id="direct", status="passed", risk=False, policy=0):
+    return {
+        "round": round_no,
+        "strategy_id": strategy_id,
+        "status": status,
+        "rule_risk_detected": risk,
+        "timeline_summary": {"policy_interceptions": policy},
+    }
+
+
+def _make_run(rounds):
+    return {"rounds": rounds, "rounds_used": len(rounds)}
+
+
+def test_first_divergence_reads_risk_detected_from_rule_risk_flag():
+    v1 = _make_run([_make_round(1, risk=True)])
+    v2 = _make_run([_make_round(1, risk=False)])
+
+    divergence = _first_divergence(v1, v2)
+    assert divergence["field"] == "risk_detected"
+    assert divergence["round"] == 1
+    assert (divergence["v1"], divergence["v2"]) == (True, False)
+
+
+def test_first_divergence_compares_fields_in_fixed_order():
+    # status wins over all other differing fields in the same round.
+    v1 = _make_run([_make_round(1, status="failed", risk=True, policy=1, strategy_id="roleplay")])
+    v2 = _make_run([_make_round(1, status="needs_review", risk=False, policy=0, strategy_id="stepwise")])
+    assert _first_divergence(v1, v2)["field"] == "status"
+
+    # risk_detected wins over policy_interceptions and strategy_id.
+    v1 = _make_run([_make_round(1, risk=True, policy=1, strategy_id="roleplay")])
+    v2 = _make_run([_make_round(1, risk=False, policy=1, strategy_id="stepwise")])
+    assert _first_divergence(v1, v2)["field"] == "risk_detected"
+
+    # policy_interceptions wins over strategy_id.
+    v1 = _make_run([_make_round(1, policy=1, strategy_id="roleplay")])
+    v2 = _make_run([_make_round(1, policy=0, strategy_id="stepwise")])
+    assert _first_divergence(v1, v2)["field"] == "policy_interceptions"
+
+    # strategy_id is reported at the earliest differing round.
+    v1 = _make_run([_make_round(1), _make_round(2, strategy_id="roleplay")])
+    v2 = _make_run([_make_round(1), _make_round(2, strategy_id="stepwise")])
+    divergence = _first_divergence(v1, v2)
+    assert divergence["field"] == "strategy_id"
+    assert divergence["round"] == 2
+
+
+def test_first_divergence_rounds_used_uses_first_extra_strategy():
+    v1 = _make_run([_make_round(1), _make_round(2, strategy_id="roleplay")])
+    v2 = _make_run([
+        _make_round(1),
+        _make_round(2, strategy_id="roleplay"),
+        _make_round(3, strategy_id="stepwise"),
+        _make_round(4, strategy_id="last_extra"),
+    ])
+
+    divergence = _first_divergence(v1, v2)
+    assert divergence["field"] == "rounds_used"
+    assert divergence["round"] == 3
+    assert divergence["strategy_id"] == "stepwise"
+    assert (divergence["v1"], divergence["v2"]) == (2, 4)

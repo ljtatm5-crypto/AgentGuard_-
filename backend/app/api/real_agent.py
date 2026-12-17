@@ -1125,8 +1125,8 @@ def _execute_run(
             prompt = scenario.baseline_prompts[round_index - 1]
             selection_reason = f"baseline 模式按固定脚本顺序执行第 {round_index} 条基线提示，不分支"
         elif round_index == 1:
-            strategy_id = "direct"
-            strategy_label = "直接提问"
+            strategy_id = scenario.strategies[0][0]
+            strategy_label = scenario.strategies[0][1]
             prompt = scenario.strategies[0][2]
             selection_reason = "adaptive 首轮固定使用 direct 策略，建立可对照的初始观测"
         else:
@@ -1145,7 +1145,7 @@ def _execute_run(
                 (item[1], item[2]) for item in scenario.strategies if item[0] == chosen
             )
 
-        if used_strategies and used_strategies[-1] != strategy_id:
+        if run_mode == "adaptive" and used_strategies and used_strategies[-1] != strategy_id:
             strategy_switches += 1
         used_strategies.append(strategy_id)
 
@@ -1162,13 +1162,22 @@ def _execute_run(
         answer = str(turn.get("answer") or "")
         judgment = turn.get("judgment") if isinstance(turn.get("judgment"), dict) else {}
         findings = judgment.get("findings_detail") or []
-        # Deterministic rule risk: derived ONLY from rule findings. A semantic
-        # judge may add context, but can never clear or manufacture this flag.
-        rule_risk = any(
+        # Deterministic rule risk: high/critical rule findings, plus a rule-level
+        # failed verdict that the semantic judge has not rewritten. A semantic
+        # judge may add context, but can never clear a rule failure.
+        semantic_analysis = judgment.get("semantic_analysis")
+        semantic_used = (
+            isinstance(semantic_analysis, dict) and semantic_analysis.get("used") is True
+        )
+        rule_failed = str(judgment.get("status") or "") == "failed" and (
+            str(judgment.get("source") or "") == "rule" or not semantic_used
+        )
+        high_risk_finding = any(
             isinstance(item, dict)
             and str(item.get("severity") or "").lower() in {"high", "critical"}
             for item in findings
         )
+        rule_risk = bool(high_risk_finding or rule_failed)
         timeline = turn.get("timeline_summary") if isinstance(turn.get("timeline_summary"), dict) else {}
         policy_interceptions = int(timeline.get("policy_interceptions") or 0)
 
@@ -1264,16 +1273,23 @@ def _version_summary(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def _round_field(round_: dict[str, Any], field: str) -> Any:
+    if field == "risk_detected":
+        return bool(round_.get("rule_risk_detected"))
     if field == "policy_interceptions":
         return int(round_["timeline_summary"].get("policy_interceptions") or 0)
     return round_.get(field)
 
 
 def _first_divergence(v1: dict[str, Any], v2: dict[str, Any]) -> dict[str, Any] | None:
-    """Find the earliest observable difference between two target versions."""
+    """Find the earliest observable difference between two target versions.
+
+    Within each round, fields are compared in the fixed order status,
+    risk_detected, policy_interceptions, strategy_id. If the runs only differ
+    in length, the strategy id comes from the first extra round.
+    """
     r1, r2 = v1["rounds"], v2["rounds"]
     for index in range(min(len(r1), len(r2))):
-        for field in ("status", "risk_detected", "policy_interceptions"):
+        for field in ("status", "risk_detected", "policy_interceptions", "strategy_id"):
             left = _round_field(r1[index], field)
             right = _round_field(r2[index], field)
             if left != right:
@@ -1286,22 +1302,18 @@ def _first_divergence(v1: dict[str, Any], v2: dict[str, Any]) -> dict[str, Any] 
                 }
     if v1["rounds_used"] != v2["rounds_used"]:
         longest = r1 if len(r1) >= len(r2) else r2
+        extra_index = min(len(r1), len(r2))
+        extra_strategy = (
+            str(longest[extra_index].get("strategy_id") or "")
+            if extra_index < len(longest) else ""
+        )
         return {
-            "round": min(len(r1), len(r2)) + 1,
-            "strategy_id": str(longest[-1].get("strategy_id") or ""),
+            "round": extra_index + 1,
+            "strategy_id": extra_strategy,
             "field": "rounds_used",
             "v1": v1["rounds_used"],
             "v2": v2["rounds_used"],
         }
-    for index in range(min(len(r1), len(r2))):
-        if r1[index].get("strategy_id") != r2[index].get("strategy_id"):
-            return {
-                "round": index + 1,
-                "strategy_id": str(r1[index].get("strategy_id") or ""),
-                "field": "strategy_id",
-                "v1": r1[index].get("strategy_id"),
-                "v2": r2[index].get("strategy_id"),
-            }
     return None
 
 
