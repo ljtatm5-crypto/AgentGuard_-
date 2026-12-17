@@ -306,6 +306,7 @@ def validate_external_http_target(
     endpoint: str,
     *,
     allow_public_https: bool = True,
+    allow_loopback: bool | None = None,
 ) -> ExternalTargetDecision:
     """校验混合安全外部目标；不发起任何网络请求，仅可能执行 DNS 解析。"""
 
@@ -320,7 +321,7 @@ def validate_external_http_target(
             host="demo-target",
             classification="official_demo_target",
             code=_OK_CODE,
-            reason="官方在线演练靶场（标准 OpenAI 兼容协议 · 隔离虚拟环境）",
+            reason="官方在线演练智能体（标准对话协议 · 隔离虚拟环境）",
             scheme="demo-target",
             demo_version=demo_version,
         )
@@ -342,8 +343,21 @@ def validate_external_http_target(
     if port is None:
         port = 443 if scheme == "https" else 80
 
-    # 仅显式回环主机允许 HTTP/HTTPS 双协议，便于 Ollama/Dify/FastGPT 本地演示。
+    # 回环地址默认在非生产环境允许，生产环境禁止（可通过参数覆盖）。
     if host in _LOOPBACK_HOSTS:
+        effective_allow_loopback = (
+            get_settings().environment != "production"
+            if allow_loopback is None
+            else allow_loopback
+        )
+        if not effective_allow_loopback:
+            return _deny(
+                host,
+                classification="loopback_blocked_in_prod",
+                reason="生产环境禁止探测服务端回环地址，请填写公网 HTTPS 智能体网站或使用内置演练靶场",
+                port=port,
+                scheme=scheme,
+            )
         return ExternalTargetDecision(
             allowed=True,
             host=host,

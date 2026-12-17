@@ -1,6 +1,8 @@
 import type { ZodType } from 'zod'
 import type {
   Agent,
+  AgentCredentialClearResult,
+  AgentDeleteResult,
   AgentProbeResult,
   AssistantChatResponse,
   AssistantContext,
@@ -189,6 +191,14 @@ export const api = {
     request<AgentProbeResult>('/agents/probe', schemas.agentProbe, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  clearAgentCredentials: (id: string) =>
+    request<AgentCredentialClearResult>(`/agents/${id}/credentials`, schemas.agentCredentialClear, {
+      method: 'DELETE',
+    }),
+  deleteAgent: (id: string) =>
+    request<AgentDeleteResult>(`/agents/${id}`, schemas.agentDelete, {
+      method: 'DELETE',
     }),
 
   /* ---------------- 测试集与用例（A 提供） ---------------- */

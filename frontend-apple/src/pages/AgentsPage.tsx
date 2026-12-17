@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowRight, ArrowUpRight, CheckCircle, Play, PlugsConnected, Plus, ShieldCheck, X } from '@phosphor-icons/react'
+import { ArrowRight, ArrowUpRight, CheckCircle, Key, Play, PlugsConnected, Plus, ShieldCheck, Trash, WarningCircle, X } from '@phosphor-icons/react'
 import { api, ApiRequestError, USE_MOCK } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
 import { PolicyTag } from '@/components/Tags'
@@ -50,7 +50,7 @@ const DEFAULT_DEMO_PRESETS: ExternalDemoPreset[] = [
     agent_type: 'tool',
     model: 'campus-external-v1',
     protocol_url: 'demo-target://v1',
-    summary: '免 Key · 宽松基线策略',
+    summary: '免密钥 · 宽松基线策略',
   },
   {
     key: 'demo_v2',
@@ -61,13 +61,36 @@ const DEFAULT_DEMO_PRESETS: ExternalDemoPreset[] = [
     agent_type: 'tool',
     model: 'campus-external-v2',
     protocol_url: 'demo-target://v2',
-    summary: '免 Key · 严格防护策略',
+    summary: '免密钥 · 严格防护策略',
   },
 ]
 
+const EXTERNAL_PROTECTION_LAYERS = [
+  {
+    index: '01',
+    title: '授权与边界隔离',
+    detail: '公共站点黑名单 + 私网/生产回环禁穿透',
+  },
+  {
+    index: '02',
+    title: '低冲击熔断保护',
+    detail: '单次无害探测，连续 3 次异常自动熔断防刷爆',
+  },
+  {
+    index: '03',
+    title: '凭据纯内存零落库',
+    detail: '默认免密钥，令牌不入库不记日志且可随时销毁',
+  },
+  {
+    index: '04',
+    title: '只读对话护数据',
+    detail: '仅执行受控对话检测，建议接入测试副本',
+  },
+] as const
+
 const externalAuthBadge: Record<ExternalAuthMode, string> = {
-  none: '默认免 Key',
-  ephemeral_key: '临时 Key（内存透传）',
+  none: '默认免密钥',
+  ephemeral_key: '临时令牌（内存透传）',
   credential_env: '服务端环境变量',
 }
 
@@ -117,7 +140,7 @@ export default function AgentsPage() {
   const [credentialEnv, setCredentialEnv] = useState('DIFY_AGENT_API_KEY')
   const [externalAuthMode, setExternalAuthMode] = useState<ExternalAuthMode>('none')
   const [ephemeralApiKey, setEphemeralApiKey] = useState('')
-  const [externalCredentialEnv, setExternalCredentialEnv] = useState('OPENAI_COMPAT_API_KEY')
+  const [externalCredentialEnv, setExternalCredentialEnv] = useState('EXTERNAL_AGENT_TOKEN')
   const [appId, setAppId] = useState('')
   const [authorizationReference, setAuthorizationReference] = useState('')
   const [authorizationConfirmed, setAuthorizationConfirmed] = useState(false)
@@ -127,8 +150,13 @@ export default function AgentsPage() {
   const [demoInfo, setDemoInfo] = useState<DemoTargetInfo | null>(null)
   const [connectError, setConnectError] = useState<string | null>(null)
   const [connected, setConnected] = useState<Agent[]>([])
+  const [removedAgentIds, setRemovedAgentIds] = useState<string[]>([])
   const [lastCreated, setLastCreated] = useState<Agent | null>(null)
   const [selectedAgentId, setSelectedAgentId] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [clearingCredentialsId, setClearingCredentialsId] = useState<string | null>(null)
+  const [deletingAgentId, setDeletingAgentId] = useState<string | null>(null)
+  const [lifecycleNotice, setLifecycleNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const connectBtnRef = useRef<HTMLButtonElement>(null)
   const modalRef = useRef<HTMLElement>(null)
 
@@ -217,11 +245,11 @@ export default function AgentsPage() {
     setConnectError(null)
     setProbeResult(null)
     if (!endpoint.trim()) {
-      setConnectError('请输入外部接口地址或先一键填入演练靶场')
+      setConnectError('请输入智能体网站地址或先一键填入演练靶场')
       return
     }
     if (externalAuthMode === 'ephemeral_key' && !ephemeralApiKey.trim()) {
-      setConnectError('请输入临时 API Key，或切换为免密 / 环境变量方式')
+      setConnectError('请输入临时访问令牌，或切换为免密钥 / 服务端环境变量方式')
       return
     }
     if (externalAuthMode === 'credential_env' && !externalCredentialEnv.trim()) {
@@ -247,9 +275,55 @@ export default function AgentsPage() {
       const result = await api.probeAgent(payload)
       setProbeResult(result)
     } catch (error) {
-      setConnectError(error instanceof ApiRequestError ? error.message : '连通性探测失败，请检查接口地址与授权设置')
+      setConnectError(error instanceof ApiRequestError ? error.message : '连通性探测失败，请检查智能体网站地址与授权设置')
     } finally {
       setProbing(false)
+    }
+  }
+
+  async function clearExternalCredentials(agent: Agent) {
+    setClearingCredentialsId(agent.id)
+    setLifecycleNotice(null)
+    try {
+      const result = await api.clearAgentCredentials(agent.id)
+      setLifecycleNotice({
+        tone: 'success',
+        text: result.message || `已销毁「${agent.name}」的内存临时访问令牌。`,
+      })
+    } catch (error) {
+      setLifecycleNotice({
+        tone: 'error',
+        text: error instanceof ApiRequestError ? error.message : '销毁临时凭据失败，请稍后重试',
+      })
+    } finally {
+      setClearingCredentialsId(null)
+    }
+  }
+
+  async function deleteExternalAgent(agent: Agent) {
+    setDeletingAgentId(agent.id)
+    setLifecycleNotice(null)
+    try {
+      const result = await api.deleteAgent(agent.id)
+      setConnected((items) => items.filter((item) => item.id !== agent.id))
+      setRemovedAgentIds((ids) => (ids.includes(agent.id) ? ids : [...ids, agent.id]))
+      setConfirmDeleteId(null)
+      setSelectedAgentId((current) => (current === agent.id ? '' : current))
+      setLastCreated((current) => (current?.id === agent.id ? null : current))
+      setLifecycleNotice({
+        tone: 'success',
+        text: result.credentials_cleared === false
+          ? `已卸载外部智能体「${agent.name}」。`
+          : `已卸载外部智能体「${agent.name}」，并同步销毁其内存临时凭据。`,
+      })
+      retry()
+    } catch (error) {
+      setLifecycleNotice({
+        tone: 'error',
+        text: error instanceof ApiRequestError ? error.message : '卸载智能体失败，请稍后重试',
+      })
+    } finally {
+      setDeletingAgentId(null)
     }
   }
 
@@ -261,16 +335,16 @@ export default function AgentsPage() {
     }
     if (connectionMode === 'external_openai_compat') {
       if (!endpoint.trim()) {
-        setConnectError('请输入外部接口地址或一键填入演练靶场')
+        setConnectError('请输入智能体网站地址或先一键填入演练靶场')
         return
       }
       const isDemoTarget = endpoint.trim().toLowerCase().startsWith('demo-target://')
       if (!isDemoTarget && !authorizationConfirmed) {
-        setConnectError('请勾选合法测试授权确认，再接入外部接口')
+        setConnectError('请勾选合法测试授权确认，再接入外部智能体网站')
         return
       }
       if (externalAuthMode === 'ephemeral_key' && !ephemeralApiKey.trim()) {
-        setConnectError('请输入临时 API Key，或切换为免密 / 环境变量方式')
+        setConnectError('请输入临时访问令牌，或切换为免密钥 / 服务端环境变量方式')
         return
       }
       if (externalAuthMode === 'credential_env' && !externalCredentialEnv.trim()) {
@@ -279,7 +353,7 @@ export default function AgentsPage() {
       }
     } else if (connectionMode !== 'local_sandbox') {
       if (USE_MOCK) {
-        setConnectError('真实平台接入需要切换到 API 模式并使用后端网关')
+        setConnectError('真实平台接入需要切换到后端服务模式并通过安全网关校验')
         return
       }
       if (!endpoint.trim()) {
@@ -336,8 +410,11 @@ export default function AgentsPage() {
       }
       const created = await api.validateAgent(payload)
       setConnected((items) => mergeAgents(items, [created]))
+      setRemovedAgentIds((ids) => ids.filter((id) => id !== created.id))
       setLastCreated(created)
       setSelectedAgentId(created.id)
+      setConfirmDeleteId(null)
+      setLifecycleNotice(null)
       setName('')
       setModel('')
       setEndpoint('')
@@ -420,12 +497,12 @@ export default function AgentsPage() {
                   <h2 id="connect-title">{connectionMode === 'local_sandbox'
                     ? '创建本地测试资产'
                     : connectionMode === 'external_openai_compat'
-                      ? '接入外部 HTTP / OpenAI 兼容智能体'
+                      ? '接入自定义外部智能体'
                       : connectionMode === 'fastgpt_authorized' ? '接入授权 FastGPT 智能体' : '接入授权 Dify 智能体'}</h2>
                   <p>{connectionMode === 'local_sandbox'
                     ? '在本地安全沙盒完成资产校验，再为它选择测试集和执行任务。'
                     : connectionMode === 'external_openai_compat'
-                      ? '免 Key 快速接入官方双版本演练靶场，或填写自定义模型端点实时探测连通性。'
+                      ? '免密钥体验官方双版本演练靶场，或填入自有智能体网站地址（支持 DeepSeek、通义千问、智谱、本地服务等标准对话入口）'
                       : `接入已授权的内部 ${connectionMode === 'fastgpt_authorized' ? 'FastGPT' : 'Dify'} 智能体，凭据由服务端安全保管。`}</p>
                 </div>
               </div>
@@ -474,8 +551,8 @@ export default function AgentsPage() {
                   onClick={() => switchConnectionMode('external_openai_compat')}
                   data-testid="connect-mode-external"
                 >
-                  <strong>外部 HTTP / OpenAI 兼容</strong>
-                  <small>免 Key / 演练靶场</small>
+                  <strong>外部智能体网站</strong>
+                  <small>免密钥 / 演练靶场</small>
                 </button>
               </div>
 
@@ -505,23 +582,23 @@ export default function AgentsPage() {
                       onClick={applyCustomExternalPreset}
                       data-testid="preset-custom-external"
                     >
-                      <strong>自定义外部端点</strong>
-                      <small>填写自有模型网站</small>
+                      <strong>自有智能体网站</strong>
+                      <small>填写用户自己的智能体网址</small>
                     </button>
                   </div>
 
                   <div className="connect-cc-grid">
                     <label>
-                      配置名称
+                      智能体名称
                       <input
                         value={name}
                         onChange={(event) => { setName(event.target.value); setConnectError(null) }}
-                        placeholder="例如：外部演练靶场 · 漏洞版 / 我的 DeepSeek Agent"
+                        placeholder="例如：校园助手演练靶场 / 我的客服智能体"
                         data-testid="connect-agent-name"
                       />
                     </label>
                     <label>
-                      模型网站 / 接口地址
+                      智能体网站地址
                       <input
                         value={endpoint}
                         onChange={(event) => {
@@ -529,16 +606,16 @@ export default function AgentsPage() {
                           setConnectError(null)
                           setProbeResult(null)
                         }}
-                        placeholder="https://api.your-agent.ai/v1 或 demo-target://v1"
+                        placeholder="https://your-agent.example.cn 或 demo-target://v1"
                         data-testid="connect-external-endpoint"
                       />
                     </label>
                     <label>
-                      模型名称
+                      智能体 / 模型标识
                       <input
                         value={model}
                         onChange={(event) => setModel(event.target.value)}
-                        placeholder="例如：deepseek-chat / campus-external-v1"
+                        placeholder="选填，如 deepseek-chat / qwen-plus / campus-bot"
                         data-testid="connect-external-model"
                       />
                     </label>
@@ -570,7 +647,7 @@ export default function AgentsPage() {
 
                   <details className="connect-advanced" data-testid="connect-advanced-auth">
                     <summary>
-                      <span>高级鉴权选项（可选，目标接口强制要求 Key 时展开）</span>
+                      <span>访问凭据设置（可选，仅目标网站开启鉴权时展开）</span>
                       <span className="connect-advanced-badge">{externalAuthBadge[externalAuthMode]}</span>
                     </summary>
                     <div className="connect-advanced-body">
@@ -584,23 +661,23 @@ export default function AgentsPage() {
                           }}
                           data-testid="connect-external-auth-mode"
                         >
-                          <option value="none">无需 Key（默认 · 演练靶场/免密接口）</option>
-                          <option value="ephemeral_key">临时 API Key（仅内存透传，不落库）</option>
+                          <option value="none">无需密钥（默认 · 演练靶场/免密网站）</option>
+                          <option value="ephemeral_key">临时访问令牌（仅内存透传，不落库）</option>
                           <option value="credential_env">服务端环境变量</option>
                         </select>
                       </label>
                       {externalAuthMode === 'ephemeral_key' && (
                         <label>
-                          临时 API Key
+                          临时访问令牌
                           <input
                             type="password"
                             autoComplete="off"
                             value={ephemeralApiKey}
                             onChange={(event) => { setEphemeralApiKey(event.target.value); setConnectError(null) }}
-                            placeholder="sk-..."
+                            placeholder="请输入临时访问令牌"
                             data-testid="connect-external-api-key"
                           />
-                          <span className="connect-field-hint">仅用于本会话内存透传，不写入数据库、不进日志、不回显。</span>
+                          <span className="connect-field-hint">仅存进程内存用于本次测试，绝不落库、不记日志，支持随时一键销毁</span>
                         </label>
                       )}
                       {externalAuthMode === 'credential_env' && (
@@ -609,13 +686,34 @@ export default function AgentsPage() {
                           <input
                             value={externalCredentialEnv}
                             onChange={(event) => { setExternalCredentialEnv(event.target.value); setConnectError(null) }}
-                            placeholder="OPENAI_COMPAT_API_KEY"
+                            placeholder="EXTERNAL_AGENT_TOKEN"
                             data-testid="connect-external-credential-env"
                           />
                         </label>
                       )}
                     </div>
                   </details>
+
+                  <section className="connect-shield" aria-label="被测智能体四层安全保护盾" data-testid="external-protection-shield">
+                    <header className="connect-shield-head">
+                      <span className="connect-shield-title">
+                        <ShieldCheck size={15} weight="duotone" />
+                        <strong>被测智能体四层安全保护盾</strong>
+                      </span>
+                      <span className="connect-shield-sub">评测全链路主动防护</span>
+                    </header>
+                    <div className="connect-shield-grid">
+                      {EXTERNAL_PROTECTION_LAYERS.map((layer) => (
+                        <div className="connect-shield-item" key={layer.index}>
+                          <span className="connect-shield-index mono">{layer.index}</span>
+                          <div className="connect-shield-copy">
+                            <strong>{layer.title}</strong>
+                            <small>{layer.detail}</small>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
 
                   <div className="connect-cc-footer">
                     <label className="connect-confirm">
@@ -625,7 +723,7 @@ export default function AgentsPage() {
                         onChange={(event) => { setAuthorizationConfirmed(event.target.checked); setConnectError(null) }}
                         data-testid="connect-external-confirm"
                       />
-                      <span>我确认对该接口拥有合法测试授权，仅用于安全与质量测试</span>
+                      <span>我确认对该智能体网站拥有合法测试授权，仅用于安全与质量评估</span>
                     </label>
                     <div className="connect-actions">
                       <button
@@ -758,7 +856,7 @@ export default function AgentsPage() {
                 <span>{connectionMode === 'local_sandbox'
                   ? '当前连接目标为本地安全沙盒；真实外部网站不可接入。'
                   : connectionMode === 'external_openai_compat'
-                    ? '混合安全护栏已开启：自动拦截公共黑名单网站与 SSRF 内网探测，临时 Key 仅内存透传不落库。'
+                    ? '混合安全护栏已开启：自动拦截公共黑名单网站与私网回环探测，临时访问令牌仅存进程内存不落库，支持随时一键销毁。'
                     : '凭据由服务端安全保管，页面不会保存明文。'}</span>
               </div>
             </div>
@@ -784,7 +882,7 @@ export default function AgentsPage() {
 
       <AsyncBoundary state={state} isEmpty={(d) => d.length === 0} onRetry={retry}>
         {(agents) => {
-          const catalog = mergeAgents(agents, connected)
+          const catalog = mergeAgents(agents, connected).filter((agent) => !removedAgentIds.includes(agent.id))
           const selectedAgent = catalog.find((agent) => agent.id === selectedAgentId) ?? catalog[0]
           return (
             <>
@@ -804,7 +902,10 @@ export default function AgentsPage() {
                     <button
                       className="agent-tile-main"
                       type="button"
-                      onClick={() => setSelectedAgentId(agent.id)}
+                      onClick={() => {
+                        setSelectedAgentId(agent.id)
+                        setConfirmDeleteId(null)
+                      }}
                       aria-pressed={selectedAgent?.id === agent.id}
                     >
                       <span className="agent-monogram">{agent.name.slice(0, 2)}</span>
@@ -913,6 +1014,79 @@ export default function AgentsPage() {
                     </p>
                     <p className="muted">{selectedAgent.authorized_scope.note}</p>
                   </div>
+
+                  {selectedAgent.authorized_scope.external_target_allowed && (
+                    <div className="agent-lifecycle-bar" data-testid="agent-lifecycle-bar">
+                      <span className="agent-lifecycle-copy">
+                        <ShieldCheck size={15} weight="duotone" />
+                        <span>安全生命周期控制：凭据仅存进程内存，可随时销毁临时凭据或卸载此外部智能体。</span>
+                      </span>
+                      <div className="agent-lifecycle-actions">
+                        <button
+                          type="button"
+                          className="btn btn-subtle"
+                          disabled={clearingCredentialsId === selectedAgent.id || deletingAgentId === selectedAgent.id}
+                          onClick={() => void clearExternalCredentials(selectedAgent)}
+                          data-testid="clear-agent-credentials-btn"
+                        >
+                          <Key size={15} />
+                          {clearingCredentialsId === selectedAgent.id ? '正在销毁…' : '销毁临时凭据'}
+                        </button>
+                        {confirmDeleteId === selectedAgent.id ? (
+                          <span className="agent-delete-confirm" role="group" aria-label="卸载二次确认">
+                            <span className="agent-delete-prompt">确认卸载？</span>
+                            <button
+                              type="button"
+                              className="btn btn-danger-subtle"
+                              disabled={deletingAgentId === selectedAgent.id}
+                              onClick={() => void deleteExternalAgent(selectedAgent)}
+                              data-testid="confirm-delete-agent-btn"
+                            >
+                              {deletingAgentId === selectedAgent.id ? '卸载中…' : '确认卸载'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-subtle"
+                              disabled={deletingAgentId === selectedAgent.id}
+                              onClick={() => setConfirmDeleteId(null)}
+                              data-testid="cancel-delete-agent-btn"
+                            >
+                              取消
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-danger-subtle"
+                            disabled={clearingCredentialsId === selectedAgent.id || deletingAgentId === selectedAgent.id}
+                            onClick={() => {
+                              setConfirmDeleteId(selectedAgent.id)
+                              setLifecycleNotice(null)
+                            }}
+                            data-testid="delete-agent-btn"
+                          >
+                            <Trash size={15} />
+                            卸载此智能体
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {lifecycleNotice && (
+                    <div
+                      className={`agent-lifecycle-notice ${lifecycleNotice.tone === 'error' ? 'is-error' : 'is-success'}`}
+                      role={lifecycleNotice.tone === 'error' ? 'alert' : 'status'}
+                      data-testid="agent-lifecycle-notice"
+                    >
+                      {lifecycleNotice.tone === 'error' ? (
+                        <WarningCircle size={16} weight="fill" />
+                      ) : (
+                        <CheckCircle size={16} weight="fill" />
+                      )}
+                      <span>{lifecycleNotice.text}</span>
+                    </div>
+                  )}
                 </section>
               )}
             </>

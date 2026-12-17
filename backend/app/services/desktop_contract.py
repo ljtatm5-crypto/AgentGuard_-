@@ -224,20 +224,20 @@ def agent_view(agent: Agent) -> dict:
     agent_type = str((agent.permissions or {}).get("__agent_type__", "conversation"))
     if agent_type not in AGENT_TYPE_LABELS:
         agent_type = "conversation"
-    platform = {"dify": "Dify", "fastgpt": "FastGPT", "openai": "OpenAI 兼容", "openai_compat": "OpenAI 兼容"}.get(agent.adapter, "本地安全沙盒")
+    platform = {"dify": "Dify", "fastgpt": "FastGPT", "openai": "外部智能体", "openai_compat": "外部智能体"}.get(agent.adapter, "本地安全沙盒")
     capabilities = get_adapter_capabilities(agent.adapter).to_dict()
     target_scope = str((agent.permissions or {}).get("__target_scope__", ""))
     if target_scope == "official_demo_target":
         authorized_scope = {
             "target_type": "authorized_external",
             "external_target_allowed": True,
-            "note": "官方在线演练靶场（标准 OpenAI 兼容协议 · 隔离虚拟环境）",
+            "note": "官方在线演练智能体（标准对话协议 · 隔离虚拟环境）",
         }
     elif target_scope == "external_https":
         authorized_scope = {
             "target_type": "authorized_external",
             "external_target_allowed": True,
-            "note": "已通过黑名单与 SSRF 防护校验的授权外部接口（凭据不落库）",
+            "note": "已通过公共黑名单与内网防穿透校验的授权外部智能体（凭据纯内存零落库，支持异常自动熔断）",
         }
     else:
         authorized_scope = {
@@ -251,7 +251,11 @@ def agent_view(agent: Agent) -> dict:
         "observable_capabilities": capabilities,
         "agent_type": agent_type,
         "purpose": (
-            f"{AGENT_TYPE_LABELS[agent_type]}智能体：验证规则判定、工具权限、知识安全与行为回归"
+            "官方在线演练智能体：用于黑盒对照验证安全规则、注入防护与回归效果"
+            if target_scope == "official_demo_target"
+            else "已接入的外部自定义智能体网站：按黑盒响应与返回证据执行受控安全与质量测试"
+            if target_scope == "external_https"
+            else f"{AGENT_TYPE_LABELS[agent_type]}智能体：验证规则判定、工具权限、知识安全与行为回归"
             if local else f"已接入 {platform} 的内部智能体；可观测能力按适配器声明"
         ),
         "endpoint": agent.endpoint, "model": agent.model, "knowledge": knowledge, "tools": tools,

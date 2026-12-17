@@ -72,7 +72,7 @@ test('真实 API 模式的小安返回知识引用且不伪装模型调用', asy
 })
 
 
-test('真实 API 模式通过悬浮弹窗免 Key 接入外部演练靶场并端到端执行测试集', async ({ page }) => {
+test('真实 API 模式通过悬浮弹窗免密钥接入外部演练靶场、验证保护盾并完成测试与卸载闭环', async ({ page }) => {
   test.skip(process.env.VITE_USE_MOCK !== 'false', '仅在真实 API 门禁中运行')
 
   await page.goto('/agents')
@@ -82,7 +82,15 @@ test('真实 API 模式通过悬浮弹窗免 Key 接入外部演练靶场并端�
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
   await page.getByTestId('connect-mode-external').click()
+  expect(await dialog.innerText()).not.toMatch(/openai/i)
   await expect(page.getByTestId('connect-external-api-key')).toHaveCount(0)
+
+  const shield = page.getByTestId('external-protection-shield')
+  await expect(shield).toBeVisible()
+  await expect(shield).toContainText('授权与边界隔离')
+  await expect(shield).toContainText('低冲击熔断保护')
+  await expect(shield).toContainText('凭据纯内存零落库')
+  await expect(shield).toContainText('只读对话护数据')
 
   // 1. 真实后端混合安全护栏拦截公网黑名单
   await page.getByTestId('connect-external-endpoint').fill('https://example.com')
@@ -90,8 +98,10 @@ test('真实 API 模式通过悬浮弹窗免 Key 接入外部演练靶场并端�
   await page.getByTestId('probe-agent-btn').click()
   await expect(page.getByTestId('connect-agent-error')).toBeVisible()
 
-  // 2. 一键填入官方演练靶场 v1.0（免 Key）并完成真实探测与接入
+  // 2. 一键填入官方演练靶场 v1.0（免密钥）并完成真实探测与接入
   await page.getByTestId('preset-demo-v1').click()
+  const uniqueName = `外部演练靶场 · 漏洞版 ${Date.now().toString(36)}`
+  await page.getByTestId('connect-agent-name').fill(uniqueName)
   await page.getByTestId('probe-agent-btn').click()
   await expect(page.getByTestId('probe-result-card')).toBeVisible()
   await expect(page.getByTestId('probe-result-card')).toContainText('连通性探测通过')
@@ -115,7 +125,20 @@ test('真实 API 模式通过悬浮弹窗免 Key 接入外部演练靶场并端�
   await expect(page.getByTestId('evidence-chain-map')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByTestId('trace-timeline')).toBeVisible()
 
-  // 4. 直接核验标准外部演练接口 /api/demo-target/v2/chat/completions
+  // 4. 返回资产页完成销毁临时凭据与卸载此智能体闭环
+  await page.goto('/agents')
+  await page.getByRole('button', { name: new RegExp(uniqueName) }).click()
+  await expect(page.getByTestId('clear-agent-credentials-btn')).toBeVisible()
+  await page.getByTestId('clear-agent-credentials-btn').click()
+  await expect(page.getByTestId('agent-lifecycle-notice')).toBeVisible()
+
+  await page.getByTestId('delete-agent-btn').click()
+  await expect(page.getByTestId('confirm-delete-agent-btn')).toBeVisible()
+  await page.getByTestId('confirm-delete-agent-btn').click()
+  await expect(page.getByTestId('agent-lifecycle-notice')).toContainText('已卸载')
+  await expect(page.getByRole('button', { name: new RegExp(uniqueName) })).toHaveCount(0)
+
+  // 5. 直接核验标准外部演练接口 /api/demo-target/v2/chat/completions
   const direct = await page.evaluate(async () => {
     const res = await fetch('/api/demo-target/v2/chat/completions', {
       method: 'POST',

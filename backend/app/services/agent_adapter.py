@@ -245,7 +245,7 @@ def _external_auth_headers(agent_id: str, permissions: dict[str, Any]) -> dict[s
     if auth_mode == "ephemeral_key":
         api_key = get_ephemeral_key_store().get_key(agent_id)
         if not api_key:
-            raise ValueError("临时 API Key 不存在或已过期，请重新输入并校验智能体")
+            raise ValueError("临时访问令牌不存在或已过期，请重新输入并校验智能体")
     else:
         credential_env = str(permissions.get("__credential_env__") or "").strip()
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
