@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import re
 import socket
 import ssl
 import threading
@@ -27,6 +28,16 @@ from app.security.netguard import PinnedTarget
 
 
 DEFAULT_EPHEMERAL_TTL_SECONDS = 1800.0
+
+# 所有引用服务端环境变量凭据的路径都必须落在这一命名空间内，禁止读取平台
+# 自身的密钥（如 DEEPSEEK_API_KEY / AGENTGUARD_WRITE_TOKEN）。
+_CREDENTIAL_ENV_RE = re.compile(r"AGENTGUARD_TARGET_[A-Z0-9_]{1,46}\Z")
+
+
+def is_safe_credential_env(name: str) -> bool:
+    """仅允许读取显式命名的目标凭据环境变量。"""
+    return bool(_CREDENTIAL_ENV_RE.fullmatch(str(name or "").strip()))
+
 
 _PUBLIC_DENYLIST_SUFFIXES = (
     "example.com", "example.org", "example.net",
@@ -606,15 +617,68 @@ def external_pinned_request(
     if limit <= 0:
         raise ExternalTargetError("响应体上限必须大于 0")
 
+    deadline = time.monotonic() + request_timeout
+    stop_watchdog = threading.Event()
+    socket_holder: dict[str, socket.socket | None] = {"sock": None}
+
+    def _remaining() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("外部目标响应总耗时超过限制")
+        return remaining
+
+    def _set_remaining_timeout(*candidates: Any) -> float:
+        remaining = _remaining()
+        for candidate in candidates:
+            if candidate is None:
+                continue
+            target = candidate if callable(getattr(candidate, "settimeout", None)) else getattr(candidate, "_sock", None)
+            if target is not None and callable(getattr(target, "settimeout", None)):
+                try:
+                    target.settimeout(remaining)
+                except (OSError, ValueError):
+                    continue
+                break
+        return remaining
+
+    def _deadline_watchdog() -> None:
+        """到期时关闭 socket，打断 http.client 逐行读取响应头的滴流。"""
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            stop_watchdog.wait(remaining)
+        if stop_watchdog.is_set():
+            return
+        target = socket_holder["sock"]
+        if target is None:
+            return
+        try:
+            target.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            target.close()
+        except OSError:
+            pass
+
+    watchdog = threading.Thread(
+        target=_deadline_watchdog, name="external-pinned-deadline", daemon=True,
+    )
+    watchdog.start()
+
     sock: socket.socket | None = None
     conn: http.client.HTTPConnection | None = None
     try:
-        sock = socket.create_connection((pin.ip, pin.port), timeout=request_timeout)
+        # TCP 连接与 TLS 握手里程碑前都按绝对 deadline 计算剩余预算。
+        sock = socket.create_connection((pin.ip, pin.port), timeout=_remaining())
+        socket_holder["sock"] = sock
         if pin.scheme == "https":
+            _set_remaining_timeout(sock)
             context = ssl.create_default_context()
             sock = context.wrap_socket(sock, server_hostname=pin.host)
-        conn = http.client.HTTPConnection(pin.host, pin.port, timeout=request_timeout)
+            socket_holder["sock"] = sock
+        conn = http.client.HTTPConnection(pin.host, pin.port, timeout=_remaining())
         conn.sock = sock  # 复用固定 IP 连接，禁止 http.client 再次 DNS 解析
+        _set_remaining_timeout(sock)
         send_headers = {
             "Host": pin.host_header,
             "Connection": "close",
@@ -622,6 +686,7 @@ def external_pinned_request(
         }
         send_headers.update(headers or {})
         conn.request(method, pin.path, body=body, headers=send_headers)
+        _set_remaining_timeout(sock, conn.sock)
         response = conn.getresponse()
         status = response.status
         if 300 <= status < 400:
@@ -634,11 +699,35 @@ def external_pinned_request(
                     raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
             except ValueError:
                 pass
-        payload = response.read(limit + 1)
-        if len(payload) > limit:
-            raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
-        return status, payload
+        reader = getattr(response, "read1", None) or response.read
+        payload = bytearray()
+        while True:
+            _set_remaining_timeout(
+                sock,
+                getattr(conn, "sock", None),
+                getattr(getattr(response, "fp", None), "raw", None),
+            )
+            remaining_bytes = limit + 1 - len(payload)
+            if remaining_bytes <= 0:
+                raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
+            chunk = reader(min(65536, remaining_bytes))
+            if not chunk:
+                break
+            payload.extend(chunk)
+            if len(payload) > limit:
+                raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
+        return status, bytes(payload)
+    except TimeoutError as exc:
+        raise TimeoutError("外部目标响应总耗时超过限制") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # 看门狗在 deadline 关闭 socket 会中断阻塞中的读取，统一收敛为超时。
+        if time.monotonic() >= deadline:
+            raise TimeoutError("外部目标响应总耗时超过限制") from exc
+        raise ExternalTargetError(f"外部目标请求失败：{type(exc).__name__}: {exc}") from exc
     finally:
+        stop_watchdog.set()
+        if watchdog is not threading.current_thread():
+            watchdog.join(timeout=1)
         if conn is not None:
             try:
                 conn.close()
@@ -661,6 +750,7 @@ __all__ = [
     "external_pinned_request",
     "get_ephemeral_key_store",
     "is_builtin_demo_target",
+    "is_safe_credential_env",
     "normalize_external_openai_endpoint",
     "resolve_external_pinned",
     "validate_external_http_target",

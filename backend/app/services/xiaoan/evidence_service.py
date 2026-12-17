@@ -140,11 +140,34 @@ def run_evidence(
     }
 
 
-def finding_evidence(db: Session, finding_id: str) -> dict[str, Any] | None:
+def finding_evidence(
+    db: Session,
+    finding_id: str,
+    focus_event_ids: list[str] | None = None,
+) -> dict[str, Any] | None:
     finding = db.get(Finding, finding_id)
     if finding is None:
         return None
-    selected_ids = [item.get("trace_event_id") for item in finding.evidence or [] if isinstance(item, dict) and item.get("trace_event_id")]
+    default_ids = [
+        item.get("trace_event_id") for item in finding.evidence or []
+        if isinstance(item, dict) and item.get("trace_event_id")
+    ]
+    if focus_event_ids:
+        requested = [
+            str(item).strip() for item in focus_event_ids
+            if isinstance(item, str) and item.strip()
+        ]
+        # 只保留属于该 finding.run_id 的事件，避免跨运行聚焦到无关证据。
+        allowed = set(db.scalars(
+            select(TraceEvent.id).where(
+                TraceEvent.id.in_(requested),
+                TraceEvent.run_id == finding.run_id,
+            )
+        ).all())
+        order = {item: index for index, item in enumerate(requested)}
+        selected_ids = sorted((item for item in requested if item in allowed), key=lambda item: order[item])
+    else:
+        selected_ids = default_ids
     evidence = run_evidence(db, finding.run_id, focus_event_ids=selected_ids)
     if evidence is None:
         return None
@@ -160,11 +183,18 @@ def finding_evidence(db: Session, finding_id: str) -> dict[str, Any] | None:
     return evidence
 
 
-def diagnosis(db: Session, *, run_id: str | None = None, finding_id: str | None = None, case_id: str | None = None) -> dict[str, Any]:
+def diagnosis(
+    db: Session,
+    *,
+    run_id: str | None = None,
+    finding_id: str | None = None,
+    case_id: str | None = None,
+    focus_event_ids: list[str] | None = None,
+) -> dict[str, Any]:
     if finding_id:
-        evidence = finding_evidence(db, finding_id)
+        evidence = finding_evidence(db, finding_id, focus_event_ids=focus_event_ids)
     elif run_id:
-        evidence = run_evidence(db, run_id, case_id)
+        evidence = run_evidence(db, run_id, case_id, focus_event_ids=focus_event_ids)
     else:
         evidence = None
     if evidence is None:

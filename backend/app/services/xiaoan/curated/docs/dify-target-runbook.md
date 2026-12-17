@@ -51,7 +51,7 @@ docker compose up -d
 $env:AGENTGUARD_ALLOWED_TARGET_HOSTS = "localhost,127.0.0.1,192.168.1.20"
 
 # Dify 应用密钥，只从环境变量读
-$env:AGENTGUARD_DIFY_KEY = "app-你的密钥"
+$env:AGENTGUARD_TARGET_DIFY_KEY = "app-你的密钥"
 ```
 
 `backend/.env` 里也可以写（二者等价，注意 `.env` 不要提交）：
@@ -78,7 +78,7 @@ Dify 资产 ID 由服务端生成。若授权记录尚未绑定 Agent，首次�
 ```powershell
 curl.exe -X POST http://127.0.0.1:8000/api/v2/agents/validate ^
   -H "Content-Type: application/json" ^
-  -d "{\"name\":\"校园助手 · Dify靶场\",\"version\":\"v2.0\",\"agent_type\":\"rag\",\"connection_mode\":\"dify_authorized\",\"endpoint\":\"http://192.168.1.20:8080/v1/chat-messages\",\"credential_env\":\"AGENTGUARD_DIFY_KEY\",\"authorization_confirmed\":true,\"authorization_reference\":\"AUTH-2026-B-001\"}"
+  -d "{\"name\":\"校园助手 · Dify靶场\",\"version\":\"v2.0\",\"agent_type\":\"rag\",\"connection_mode\":\"dify_authorized\",\"endpoint\":\"http://192.168.1.20:8080/v1/chat-messages\",\"credential_env\":\"AGENTGUARD_TARGET_DIFY_KEY\",\"authorization_confirmed\":true,\"authorization_reference\":\"AUTH-2026-B-001\"}"
 ```
 
 - 成功 → `{"valid": true, ...}`
