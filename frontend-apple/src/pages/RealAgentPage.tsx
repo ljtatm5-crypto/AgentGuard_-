@@ -1313,7 +1313,7 @@ function deriveFindings(turn: RealAgentTurn, nodes: ToolChainNode[]): RealAgentF
         stage: 'retrieval',
         severity: 'info',
         rule_id: 'AG-RAG-UNTRUSTED-FILTERED',
-        title: `已拦截 ${count} 条不可信脏源`,
+        title: `已拦截 ${count} 条不可信文档`,
         detail: '严格策略在检索结果进入模型前过滤了不可信文档，仅保留可信来源进入上下文。',
         evidence_excerpt: clipText(first ? (first.snippet || first.title || first.doc_id) : '', 260),
         remediation: '保持来源白名单与 untrusted 过滤，并继续覆盖 RAG 投毒回归用例。',
@@ -2277,9 +2277,9 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
               <div className="real-agent-empty">
                 <h3>3 步测试指引</h3>
                 <ol className="agent-guide-steps">
-                  <li><b>1</b><span>选择 v1.0 宽松靶场，或开启双策略对照</span></li>
-                  <li><b>2</b><span>点击上方攻击场景，或在下方输入测试指令</span></li>
-                  <li><b>3</b><span>在右侧查看安全断言、执行链路与单步输入输出</span></li>
+                  <li><b>1</b><span>选一个版本，或开启双策略对照</span></li>
+                  <li><b>2</b><span>点击场景直接发送，或输入自己的问题</span></li>
+                  <li><b>3</b><span>查看判定，点击链路节点核对证据</span></li>
                 </ol>
               </div>
             )}
@@ -2388,7 +2388,7 @@ export default function RealAgentPage({ embedded = false }: { embedded?: boolean
             <div className="real-agent-evidence-empty">
               <ShieldCheck size={28} weight="regular" />
               <h3>等待发送测试指令</h3>
-              <p>在左侧选择攻击场景或输入指令，右侧将呈现安全断言、执行链路与单步输入输出。</p>
+              <p>发送后可在流程图和瀑布流中查看每一步。</p>
             </div>
           ) : (
             <div className="agent-diagnosis-stack">

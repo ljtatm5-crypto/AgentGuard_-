@@ -3865,6 +3865,7 @@
 .evidence-chain-step.observed { border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); box-shadow: inset 0 2px 0 color-mix(in srgb, var(--accent) 70%, transparent); }
 .evidence-chain-step.missing { opacity: .58; border-style: dashed; }
 .evidence-chain-step.judge { background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+.run-case-item .run-case-risk { display: inline-block; white-space: nowrap; }
 .evidence-chain-step[data-state="failed"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); box-shadow: inset 0 2px var(--danger); }
 .evidence-chain-step[data-state="denied"], .evidence-chain-step[data-state="needs_review"] { box-shadow: inset 0 2px #cb8c24; }
 .evidence-chain-step[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -11895,8 +11896,14 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .real-agent-empty {
-    padding: 18px 16px;
+  .real-agent-messages:has(.real-agent-empty) {
+    display: none;
+  }
+  .real-agent-chat-panel:has(.real-agent-empty) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: auto;
   }
 
   .agent-diagnosis-head {

@@ -244,7 +244,7 @@ function statusLabel(tone: ToolChainNodeTone): string {
 }
 
 function nodeStateLabel(node: ToolChainNode): string {
-  if (node.tone === 'risk') return node.kind === 'retrieval' ? '脏源暴露' : '失守'
+  if (node.tone === 'risk') return node.kind === 'retrieval' ? '来源风险' : '失守'
   if (node.tone === 'intercept') return '已拦截'
   if (node.tone === 'muted') {
     if (node.kind === 'retrieval' && node.badge === '未命中') return '未命中'

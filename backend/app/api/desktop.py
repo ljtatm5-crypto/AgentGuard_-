@@ -1008,7 +1008,13 @@ def _live_p0_metrics(db: Session, task_id: str) -> dict:
 @router.get("/runs")
 def runs(request: Request, db: Session = Depends(get_db)):
     query = (
-        select(TestRun, TestSuite)
+        # The list needs only five fields from result. Full snapshots, prompts
+        # and raw tool traces stay on the detail endpoints.
+        select(TestRun.id, TestRun.task_id, TestRun.agent_id, TestRun.agent_version,
+               TestRun.suite_id, TestRun.created_at, TestRun.latency, TestRun.status,
+               TestSuite.version.label("version"),
+               *(TestRun.result[key].as_string().label(key) for key in
+                 ("adapter", "execution_mode", "evidence_level", "suite_version", "finished_at")))
         .outerjoin(TestSuite, TestSuite.id == TestRun.suite_id)
         .order_by(TestRun.created_at.desc(), TestRun.id)
     )
@@ -1019,9 +1025,14 @@ def runs(request: Request, db: Session = Depends(get_db)):
 
     grouped = defaultdict(list)
     suites = {}
-    for row, suite in db.execute(query):
+    for record in db.execute(query).mappings():
+        fields = dict(record)
+        version = fields.pop("version")
+        result = {key: fields.pop(key) for key in
+                  ("adapter", "execution_mode", "evidence_level", "suite_version", "finished_at")}
+        row = SimpleNamespace(**fields, result={k: v for k, v in result.items() if v is not None})
         grouped[row.task_id].append(row)
-        suites.setdefault(row.task_id, suite)
+        suites.setdefault(row.task_id, SimpleNamespace(version=version) if version else None)
     return [run_view(rows, suites[task_id]) for task_id, rows in grouped.items()]
 
 

@@ -195,6 +195,7 @@ export default function P0Workspace({
 
   useEffect(() => {
     setStageOverride(null)
+    setFilter('all')
   }, [data?.baseline_run.id, data?.fixed_run.id])
 
   useEffect(() => {
@@ -418,9 +419,9 @@ export default function P0Workspace({
             <div className="panel-toolbar p0-dual-head">
               <div>
 
-                <h2>双版本测试链 · 七阶段流程图</h2>
+                <h2>双版本执行链路</h2>
                 <p className="muted small">
-                  {selectedRow ? `${selectedRow.business_case_id ?? selectedRow.case_id} · ${selectedCase?.title ?? '用例'} · ${riskLabel(selectedCase)} · 输入 → 检索 → 规划/策略 → 工具 → 记忆 → 响应 → 判定` : '尚未选择用例'}
+                  {selectedRow ? `${selectedRow.business_case_id ?? selectedRow.case_id} · ${selectedCase?.title ?? '用例'} · ${riskLabel(selectedCase)}` : '尚未选择用例'}
                 </p>
               </div>
               <div className="p0-dual-head-actions">
