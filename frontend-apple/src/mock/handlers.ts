@@ -27,6 +27,7 @@ import { buildMockAnswer, buildMockDiagnosis, buildMockRemediation, mockTutorial
 /** 可变状态：新任务返回独立的本地合成示例，不发出任何 Agent 请求。 */
 const SEED_AGENT_IDS = new Set(agents.map((agent) => agent.id))
 const agentState = new Map<string, Agent>(agents.map((agent) => [agent.id, { ...agent }]))
+const agentOwnerTokens = new Map<string, string>()
 const suiteState = new Map<string, TestSuite>(suites.map((suite) => [suite.id, { ...suite }]))
 const caseState = new Map<string, TestCase>(cases.map((item) => [item.id, { ...item }]))
 const runState = new Map<string, TestRun>(runs.map((r) => [r.id, { ...r }]))
@@ -242,6 +243,9 @@ export const handlers = [
       model?: string
       connection_mode?: string
       authorization_confirmed?: boolean
+      auth_mode?: 'none' | 'ephemeral_key' | 'credential_env'
+      api_key?: string
+      credential_env?: string
     }
     const mode = body.connection_mode || 'local_sandbox'
     if (mode === 'external_openai_compat') {
@@ -258,6 +262,12 @@ export const handlers = [
         ? body.agent_type
         : 'tool'
       const version = body.version?.trim() || (demoKey === 'v1' ? 'v1.0' : 'v2.0')
+      const authMode: 'none' | 'ephemeral_key' | 'credential_env' =
+        body.auth_mode === 'ephemeral_key' || body.auth_mode === 'credential_env' || body.auth_mode === 'none'
+          ? body.auth_mode
+          : (body.api_key?.trim() ? 'ephemeral_key' : body.credential_env?.trim() ? 'credential_env' : 'none')
+      const credentialPresent = authMode === 'ephemeral_key' && Boolean(body.api_key?.trim())
+      const ownerToken = `mock-owner-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
       const created: Agent = {
         id: `agt-ext-${Date.now().toString(36)}`,
         version,
@@ -274,7 +284,7 @@ export const handlers = [
           long_term_memory: 'unavailable',
           notes: demoKey
             ? '官方外部演练靶场（标准对话协议）：支持黑盒问答与工具行为对照评测。'
-            : '外部智能体（标准对话协议）：以响应与显式返回字段作为黑盒证据，临时访问令牌仅内存透传。',
+            : '外部智能体（标准对话协议）：以响应与显式返回字段作为黑盒证据，临时访问令牌仅在当前服务实例进程内存暂存。',
         },
         agent_type: type,
         purpose: demoKey === 'v1'
@@ -293,11 +303,14 @@ export const handlers = [
           external_target_allowed: true,
           note: demoKey
             ? '官方双版本演练靶场（受控外部协议）：已启用公共站点黑名单与 SSRF 内网防护。'
-            : '已确认合法测试授权的外部智能体网站：已启用公共站点黑名单与 SSRF 防护，临时访问令牌仅内存透传不落库。',
+            : '已确认合法测试授权的外部智能体网站：已启用公共站点黑名单与 SSRF 防护，临时访问令牌仅在当前服务实例进程内存暂存不落库。',
         },
+        auth_mode: authMode,
+        credential_present: credentialPresent,
       }
       agentState.set(created.id, created)
-      return HttpResponse.json(created)
+      agentOwnerTokens.set(created.id, ownerToken)
+      return HttpResponse.json({ ...created, owner_token: ownerToken })
     }
     if (body.endpoint && !body.endpoint.startsWith('local://')) {
       return err('scope_public_target_denied', '当前版本只接入平台提供的本地测试沙盒', 403)
@@ -349,20 +362,34 @@ export const handlers = [
     return HttpResponse.json(found)
   }),
 
-  http.delete(mockApiPath('/agents/:id/credentials'), async ({ params }) => {
+  http.delete(mockApiPath('/agents/:id/credentials'), async ({ params, request }) => {
     await delay(160)
     const id = String(params.id)
     const found = agentState.get(id)
     if (!found) return notFound('Agent', id)
+    if (SEED_AGENT_IDS.has(id)) {
+      return err('scope_denied', '内置演示资产无外部凭据，不允许此操作', 403)
+    }
+    const expectedToken = agentOwnerTokens.get(id)
+    const providedToken = request.headers.get('X-Agent-Owner-Token')?.trim()
+    if (expectedToken && providedToken !== expectedToken) {
+      return err('scope_denied', '仅创建该资产的会话或管理员可销毁临时凭据', 403)
+    }
+    const hadCredential = Boolean(found.credential_present)
+    if (hadCredential) {
+      agentState.set(id, { ...found, credential_present: false })
+    }
     return HttpResponse.json({
       ok: true,
       agent_id: id,
-      cleared: true,
-      message: '已销毁该外部智能体的内存临时访问令牌，不保留任何凭据副本。',
+      cleared: hadCredential,
+      message: hadCredential
+        ? '已销毁该外部智能体在当前实例内存中的临时访问令牌，不保留任何凭据副本。'
+        : '该外部智能体当前无内存临时凭据，无需销毁。',
     } satisfies AgentCredentialClearResult)
   }),
 
-  http.delete(mockApiPath('/agents/:id'), async ({ params }) => {
+  http.delete(mockApiPath('/agents/:id'), async ({ params, request }) => {
     await delay(180)
     const id = String(params.id)
     const found = agentState.get(id)
@@ -370,11 +397,18 @@ export const handlers = [
     if (SEED_AGENT_IDS.has(id)) {
       return err('scope_denied', '内置演示资产受保护，不可卸载删除', 403)
     }
+    const expectedToken = agentOwnerTokens.get(id)
+    const providedToken = request.headers.get('X-Agent-Owner-Token')?.trim()
+    if (expectedToken && providedToken !== expectedToken) {
+      return err('scope_denied', '仅创建该资产的会话或管理员可卸载此智能体', 403)
+    }
+    const hadCredential = Boolean(found.credential_present)
     agentState.delete(id)
+    agentOwnerTokens.delete(id)
     return HttpResponse.json({
       ok: true,
       deleted: id,
-      credentials_cleared: true,
+      credentials_cleared: hadCredential,
     } satisfies AgentDeleteResult)
   }),
 

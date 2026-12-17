@@ -175,12 +175,12 @@ def test_dify_adapter_uses_pinned_request(monkeypatch):
             "__target_scope__": "self_hosted_dify",
             "__authorization_confirmed__": "true",
             "__authorization_reference__": "AUTH-TEST",
-            "__credential_env__": "TEST_DIFY_KEY",
+            "__credential_env__": "AGENTGUARD_TARGET_TEST_DIFY_KEY",
         },
     )
     calls = []
 
-    monkeypatch.setenv("TEST_DIFY_KEY", "test-secret")
+    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "test-secret")
     monkeypatch.setattr(agent_adapter, "resolve_pinned", lambda *_args, **_kwargs: pin)
     monkeypatch.setattr(agent_adapter, "verify_unchanged", lambda value: calls.append(("verify", value.ip)))
     monkeypatch.setattr(

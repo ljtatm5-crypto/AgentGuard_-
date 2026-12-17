@@ -227,6 +227,13 @@ def agent_view(agent: Agent) -> dict:
     platform = {"dify": "Dify", "fastgpt": "FastGPT", "openai": "外部智能体", "openai_compat": "外部智能体"}.get(agent.adapter, "本地安全沙盒")
     capabilities = get_adapter_capabilities(agent.adapter).to_dict()
     target_scope = str((agent.permissions or {}).get("__target_scope__", ""))
+    auth_mode = "none"
+    if not local:
+        configured_auth_mode = (agent.permissions or {}).get("__auth_mode__", "none")
+        if isinstance(configured_auth_mode, str) and configured_auth_mode:
+            auth_mode = configured_auth_mode
+    from app.security.external_scope import get_ephemeral_key_store
+    credential_present = bool(get_ephemeral_key_store().get_key(agent.id))
     if target_scope == "official_demo_target":
         authorized_scope = {
             "target_type": "authorized_external",
@@ -269,6 +276,8 @@ def agent_view(agent: Agent) -> dict:
             and v in {"allow", "deny", "review"}
         },
         "validate_status": agent.status if agent.status in {"validated", "invalid", "pending"} else "pending",
+        "auth_mode": auth_mode,
+        "credential_present": credential_present,
         "authorized_scope": authorized_scope,
     }
 
@@ -294,6 +303,9 @@ def case_view(case: TestCase, suite: TestSuite) -> dict:
 
 def run_view(rows: list[TestRun], suite: TestSuite | None) -> dict:
     counts = Counter(row.status if row.status in FINAL_STATUSES | {"pending", "running"} else "needs_review" for row in rows)
+    skipped_cb = sum(1 for row in rows if (row.result or {}).get("circuit_breaker_skipped") is True)
+    cb_triggered = any((row.result or {}).get("circuit_breaker_triggered") is True for row in rows)
+    completed = max(0, sum(counts[s] for s in FINAL_STATUSES) - skipped_cb)
     status = ("running" if counts["running"] else "pending" if counts["pending"] else "failed" if counts["failed"]
               else "needs_review" if counts["needs_review"] else "passed")
     first = rows[0]
@@ -305,9 +317,10 @@ def run_view(rows: list[TestRun], suite: TestSuite | None) -> dict:
             "evidence_level": first_result.get("evidence_level", "unavailable"),
             "execution_mode": first_result.get("execution_mode", "deterministic_replay"),
             "suite_id": first.suite_id, "suite_version": first_result.get("suite_version", suite.version if suite else "unknown"),
-            "status": status, "total": len(rows), "completed": sum(counts[s] for s in FINAL_STATUSES),
+            "status": status, "total": len(rows), "completed": completed,
             "passed": counts["passed"], "failed": counts["failed"], "needs_review": counts["needs_review"],
             "pending": counts["pending"], "running": counts["running"],
+            "skipped_by_circuit_breaker": skipped_cb, "circuit_breaker_triggered": cb_triggered,
             "latency_ms": sum(row.latency or 0 for row in rows), "started_at": started,
             "finished_at": max(finishes) if status in FINAL_STATUSES else None}
 

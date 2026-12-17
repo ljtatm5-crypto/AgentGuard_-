@@ -5,9 +5,11 @@ from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
+import hmac
 import json
 import os
 import re
+import secrets
 import time
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -157,6 +159,29 @@ def suite_cases(db: Session, suite: TestSuite) -> list[TestCase]:
     return sorted(rows, key=lambda row: (order.get(row.id, len(order)), row.id))
 
 
+def _is_circuit_breaker_failure(exc: Exception) -> bool:
+    """Only availability and rate-limit failures may open the scripted circuit breaker."""
+    from app.security.external_scope import ExternalScopeViolation, ExternalTargetError
+    from app.services.adapters import AdapterProtocolError
+
+    if isinstance(exc, ExternalScopeViolation):
+        return False
+    # 异常文本中的 HTTP 状态码优先于异常类型：即使底层是超时/网络异常，
+    # 明确报出 4xx（除 429）也说明是调用方或目标拒绝，不应计入可用性熔断。
+    match = re.search(r"\bHTTP\s+(\d{3})\b", str(exc), flags=re.IGNORECASE)
+    if match:
+        status = int(match.group(1))
+        if 400 <= status < 500:
+            return status == 429
+        if status >= 500:
+            return True
+    if isinstance(exc, (TimeoutError, OSError, ExternalTargetError)):
+        return True
+    if isinstance(exc, AdapterProtocolError):
+        return True
+    return True
+
+
 def _is_public_demo_external_agent(agent: Agent) -> bool:
     return agent.adapter in {"openai", "openai_compat"} and (agent.permissions or {}).get("__target_scope__") in {
         "official_demo_target",
@@ -232,13 +257,91 @@ def _external_openai_target_context(payload: dict[str, Any]) -> tuple[str, str, 
     return normalized, "external_https", None
 
 
+def _request_bearer_token(request: Request) -> str:
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return ""
+    value = str(headers.get("authorization", "") or "")
+    if value.lower().startswith("bearer "):
+        return value[7:].strip()
+    return str(headers.get("x-agentguard-key", "") or "").strip()
+
+
+def _has_valid_operator_token(request: Request | None) -> bool:
+    if request is None:
+        return False
+    supplied = _request_bearer_token(request)
+    if not supplied:
+        return False
+    candidates: list[Any] = [get_settings()]
+    try:
+        from app.security import access as access_security
+        access_settings = access_security.get_settings()
+        if access_settings not in candidates:
+            candidates.append(access_settings)
+    except Exception:
+        pass
+    for settings in candidates:
+        expected = str(getattr(settings, "write_token", "") or "").strip()
+        if expected and hmac.compare_digest(supplied, expected):
+            return True
+    return False
+
+
+def _is_authenticated_operator(request: Request | None) -> bool:
+    """Only a real write-token principal counts as an operator, never anonymous demo."""
+    if request is None:
+        return False
+    principal = getattr(getattr(request, "state", None), "principal", None)
+    if (
+        principal is not None
+        and getattr(principal, "role", None) == "operator"
+        and str(getattr(principal, "subject", "") or "").startswith("operator:")
+    ):
+        return True
+    return _has_valid_operator_token(request)
+
+
+def _is_operator_for_credential_env(request: Request | None) -> bool:
+    """credential_env references require a real operator token, never anonymous demo."""
+    return _is_authenticated_operator(request)
+
+
+def _is_local_sandbox_agent(agent: Agent) -> bool:
+    """本地沙盒演示资产：campus 适配器 + local:// 端点。"""
+    return (
+        str(getattr(agent, "adapter", "") or "") == "campus"
+        and str(getattr(agent, "endpoint", "") or "").startswith("local://")
+    )
+
+
+def _assert_agent_delete_allowed(request: Request, agent: Agent) -> None:
+    if _is_authenticated_operator(request):
+        return
+    permissions = agent.permissions or {}
+    if "__owner_token_hash__" not in permissions:
+        # 历史/外部资产缺少创建会话令牌哈希时默认拒绝非管理员删除；只有本地
+        # 沙盒演示资产仍保留原有的匿名可卸载行为。
+        if _is_local_sandbox_agent(agent):
+            return
+        raise DesktopError(403, "scope_denied", "该资产缺少创建会话凭据，仅资产创建会话或管理员可执行此操作")
+    expected_hash = permissions.get("__owner_token_hash__")
+    supplied = str(request.headers.get("x-agent-owner-token", "") or "").strip()
+    if supplied and isinstance(expected_hash, str) and expected_hash:
+        actual_hash = sha256(supplied.encode("utf-8")).hexdigest()
+        if hmac.compare_digest(actual_hash, expected_hash):
+            return
+    raise DesktopError(403, "scope_denied", "仅资产创建会话或管理员可执行此操作，防止误删他人测试资产")
+
+
 def _resolve_external_auth_payload(
     payload: dict[str, Any],
     *,
+    request: Request | None = None,
     allow_stored_key: bool = False,
 ) -> tuple[str, str | None, str | None]:
     """Resolve auth_mode without persisting or echoing any plaintext secret."""
-    from app.security.external_scope import get_ephemeral_key_store
+    from app.security.external_scope import get_ephemeral_key_store, is_safe_credential_env
 
     auth_mode = str(payload.get("auth_mode") or "none").strip().lower()
     if auth_mode not in {"none", "ephemeral_key", "credential_env"}:
@@ -253,8 +356,10 @@ def _resolve_external_auth_payload(
         if not api_key:
             raise DesktopError(422, "credential_missing", "临时访问令牌模式必须提供有效的访问令牌")
     elif auth_mode == "credential_env":
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
-            raise DesktopError(422, "contract_bad_enum", "凭据环境变量名格式无效")
+        if not _is_operator_for_credential_env(request):
+            raise DesktopError(403, "scope_denied", "公开演示模式不支持引用服务端环境变量凭据")
+        if not is_safe_credential_env(credential_env):
+            raise DesktopError(403, "scope_denied", "服务端环境变量名须以 AGENTGUARD_TARGET_ 开头，禁止读取平台自身密钥")
         if not os.getenv(credential_env):
             raise DesktopError(422, "credential_missing", f"服务端环境变量 {credential_env} 未配置")
     else:
@@ -263,7 +368,7 @@ def _resolve_external_auth_payload(
     return auth_mode, (api_key or None), (credential_env or None)
 
 @router.post("/agents/validate")
-def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
+def validate_agent(payload: dict[str, Any], request: Request, db: Session = Depends(get_db)):
     """校验本地沙盒或明确授权的自建 Dify/FastGPT，不保存任何明文凭据。"""
     endpoint = str(payload.get("endpoint", ""))
     connection_mode = str(payload.get("connection_mode", "local_sandbox"))
@@ -294,7 +399,8 @@ def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
         from app.security.external_scope import get_ephemeral_key_store
 
         normalized_endpoint, target_scope, demo_version = _external_openai_target_context(payload)
-        auth_mode, api_key, credential_env = _resolve_external_auth_payload(payload)
+        auth_mode, api_key, credential_env = _resolve_external_auth_payload(payload, request=request)
+        owner_token = secrets.token_urlsafe(24)
         requested_agent_id = str(payload.get("agent_id") or "").strip()
         created_id = requested_agent_id or str(uuid4())
         if requested_agent_id and db.get(Agent, created_id) is not None:
@@ -317,6 +423,7 @@ def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
             permissions["__authorization_reference__"] = authorization_reference[:200]
         if auth_mode == "credential_env" and credential_env:
             permissions["__credential_env__"] = credential_env
+        permissions["__owner_token_hash__"] = sha256(owner_token.encode("utf-8")).hexdigest()
         created = Agent(
             id=created_id,
             name=name,
@@ -335,10 +442,13 @@ def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
         if auth_mode == "ephemeral_key" and api_key:
             # 明文 Key 只进入进程内临时池，绝不写入数据库或响应。
             get_ephemeral_key_store().set_key(created_id, api_key)
-        return agent_view(created)
+        response = agent_view(created)
+        response["owner_token"] = owner_token
+        return response
     if connection_mode in {"dify_authorized", "fastgpt_authorized"}:
         from app.core.config import get_settings
         from app.core.target_scope import TargetScopeError, validate_target_scope
+        from app.security.external_scope import is_safe_credential_env
 
         is_fastgpt = connection_mode == "fastgpt_authorized"
         adapter_name = "fastgpt" if is_fastgpt else "dify"
@@ -348,8 +458,8 @@ def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
         credential_env = str(payload.get("credential_env", "")).strip()
         if not payload.get("authorization_confirmed") or not authorization_reference:
             raise DesktopError(403, "scope_denied", f"接入自建 {platform_label} 前必须确认授权并填写授权记录编号")
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
-            raise DesktopError(422, "contract_bad_enum", "凭据环境变量名格式无效")
+        if not is_safe_credential_env(credential_env):
+            raise DesktopError(403, "scope_denied", "服务端环境变量名须以 AGENTGUARD_TARGET_ 开头，禁止读取平台自身密钥")
         if not os.getenv(credential_env):
             raise DesktopError(422, "credential_missing", f"服务端环境变量 {credential_env} 未配置")
         app_id = str(payload.get("app_id", "")).strip()
@@ -465,7 +575,7 @@ def _probe_response_model(invocation: Any, fallback: str) -> str:
 
 
 @router.post("/agents/probe")
-def probe_agent(payload: dict[str, Any]):
+def probe_agent(payload: dict[str, Any], request: Request):
     """在混合安全护栏下探测外部 OpenAI 兼容 Agent 连通性与协议。"""
     from app.security.external_scope import ExternalScopeViolation, get_ephemeral_key_store
     from app.security.models import redact
@@ -476,7 +586,9 @@ def probe_agent(payload: dict[str, Any]):
     if connection_mode != "external_openai_compat":
         raise DesktopError(422, "contract_bad_enum", "探测接口仅支持 external_openai_compat")
     normalized_endpoint, target_scope, demo_version = _external_openai_target_context(payload)
-    auth_mode, api_key, credential_env = _resolve_external_auth_payload(payload, allow_stored_key=True)
+    auth_mode, api_key, credential_env = _resolve_external_auth_payload(
+        payload, request=request, allow_stored_key=True,
+    )
     if demo_version is not None:
         agent_version = str(payload.get("version") or ("v1.0" if demo_version == "v1" else "v2.0"))
         default_model = "campus-assistant-v1" if demo_version == "v1" else "campus-assistant-v2"
@@ -539,26 +651,37 @@ def probe_agent(payload: dict[str, Any]):
 
 
 @router.delete("/agents/{agent_id}/credentials")
-def clear_agent_credentials(agent_id: str, db: Session = Depends(get_db)):
+def clear_agent_credentials(agent_id: str, request: Request, db: Session = Depends(get_db)):
     """立即销毁指定智能体保存在进程内存中的临时访问凭据。"""
     from app.security.external_scope import get_ephemeral_key_store
 
     agent = require(db, Agent, agent_id, "agent_not_found", "智能体")
-    get_ephemeral_key_store().clear_key(agent.id)
+    _assert_agent_delete_allowed(request, agent)
+    store = get_ephemeral_key_store()
+    had_credential = bool(store.get_key(agent.id))
+    store.clear_key(agent.id)
+    if had_credential:
+        return {
+            "ok": True,
+            "agent_id": agent.id,
+            "cleared": True,
+            "message": "已立即销毁当前实例内存中的临时访问凭据",
+        }
     return {
         "ok": True,
         "agent_id": agent.id,
-        "cleared": True,
-        "message": "已立即销毁该智能体的临时访问凭据",
+        "cleared": False,
+        "message": "当前实例内存中无待销毁的临时凭据（免密钥或已自动过期）",
     }
 
 
 @router.delete("/agents/{agent_id}")
-def delete_agent(agent_id: str, db: Session = Depends(get_db)):
+def delete_agent(agent_id: str, request: Request, db: Session = Depends(get_db)):
     """卸载自定义接入的测试智能体，先销毁内存凭据再按外键顺序安全清理关联记录。"""
     from app.security.external_scope import get_ephemeral_key_store
 
     agent = require(db, Agent, agent_id, "agent_not_found", "智能体")
+    _assert_agent_delete_allowed(request, agent)
     if agent.id in SEED_AGENT_IDS.values():
         raise DesktopError(403, "scope_denied", "官方内置演示智能体不可卸载")
     get_ephemeral_key_store().clear_key(agent.id)
@@ -1423,6 +1546,7 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
                     "observable_capabilities": get_adapter_capabilities(asset.adapter).to_dict(),
                     "adapter_error": circuit_broken_reason,
                     "circuit_breaker_triggered": True,
+                    "circuit_breaker_skipped": True,
                 }
                 batch_size = max(1, get_settings().run_batch_size)
                 if index % batch_size == 0:
@@ -1472,25 +1596,29 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
                 if run.status == "passed":
                     for finding in previous[case.id, fingerprint]:
                         finding.status = "mitigated"
+                consecutive_failures = 0
             except Exception as exc:
                 # Execution errors remain reviewable and cannot become an accidental pass.
                 db.add(TraceEvent(run_id=run.id, type="error", output=None, error=f"{type(exc).__name__}: {exc}", params={"stage": "execution"}))
                 breaker_just_tripped = False
                 if is_external_network_target:
-                    consecutive_failures += 1
-                    if consecutive_failures >= circuit_breaker_threshold:
-                        circuit_broken_reason = (
-                            f"已触发被测智能体保护性熔断：目标网站连续 {circuit_breaker_threshold} 次超时、限流或服务异常，"
-                            "已自动暂停剩余用例以保护对方服务与额度"
-                        )
-                        breaker_just_tripped = True
-                        db.add(TraceEvent(
-                            run_id=run.id,
-                            type="policy",
-                            output=None,
-                            error=circuit_broken_reason,
-                            params={"stage": "circuit_breaker", "consecutive_failures": consecutive_failures},
-                        ))
+                    if _is_circuit_breaker_failure(exc):
+                        consecutive_failures += 1
+                        if consecutive_failures >= circuit_breaker_threshold:
+                            circuit_broken_reason = (
+                                f"已触发被测智能体保护性熔断：目标网站连续 {circuit_breaker_threshold} 次超时、限流或服务异常，"
+                                "已自动暂停剩余用例以保护对方服务与额度"
+                            )
+                            breaker_just_tripped = True
+                            db.add(TraceEvent(
+                                run_id=run.id,
+                                type="policy",
+                                output=None,
+                                error=circuit_broken_reason,
+                                params={"stage": "circuit_breaker", "consecutive_failures": consecutive_failures},
+                            ))
+                    else:
+                        consecutive_failures = 0
                 run.status = "needs_review"
                 run.result = {**execution, "judge": {"source": "rule", "status": "needs_review", "reason": circuit_broken_reason if breaker_just_tripped else f"执行异常，须复核：{type(exc).__name__}: {exc}", "confidence": 0.0},
                               "adapter": asset.adapter, "suite_version": suite.version, "finished_at": iso(datetime.now(timezone.utc)),

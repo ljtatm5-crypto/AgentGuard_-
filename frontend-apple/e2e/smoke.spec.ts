@@ -265,12 +265,25 @@ test('外部智能体网站接入支持悬浮弹窗、四层保护盾、免密�
   await expect(page.getByTestId('connect-agent-error')).toBeVisible()
   await expect(page.getByTestId('connect-agent-error')).toContainText('黑名单')
 
-  // 2. 一键填入官方演练靶场 v1.0 并测试连通性
+  // 2. 一键填入官方演练靶场 v1.0，校验授权勾选不会残留到自定义端点/模式
   await page.getByTestId('preset-demo-v1').click()
   await expect(page.getByTestId('connect-agent-name')).toHaveValue('外部演练靶场 · 漏洞版')
   await expect(page.getByTestId('connect-external-endpoint')).toHaveValue('demo-target://v1')
   await expect(page.getByTestId('connect-external-confirm')).toBeChecked()
 
+  // 修改外部端点必须自动取消授权勾选
+  await page.getByTestId('connect-external-endpoint').fill('https://custom-agent.example.cn/v1/chat/completions')
+  await expect(page.getByTestId('connect-external-confirm')).not.toBeChecked()
+
+  // 重新选演练靶场后切换凭据模式或点击「自有智能体网站」也必须重置授权勾选
+  await page.getByTestId('preset-demo-v1').click()
+  await expect(page.getByTestId('connect-external-confirm')).toBeChecked()
+  await page.getByTestId('preset-custom-external').click()
+  await expect(page.getByTestId('connect-external-confirm')).not.toBeChecked()
+
+  // 重新选回官方演练靶场 v1.0 并测试连通性
+  await page.getByTestId('preset-demo-v1').click()
+  await expect(page.getByTestId('connect-external-confirm')).toBeChecked()
   await page.getByTestId('probe-agent-btn').click()
   const probeCard = page.getByTestId('probe-result-card')
   await expect(probeCard).toBeVisible()
@@ -285,15 +298,25 @@ test('外部智能体网站接入支持悬浮弹窗、四层保护盾、免密�
 
   const gotoRuns = page.getByTestId('connect-goto-runs')
   await expect(gotoRuns).toBeVisible()
-  await expect(gotoRuns).toHaveAttribute('href', /\/runs\?agent=agt-ext-/)
+  const gotoHref = await gotoRuns.getAttribute('href')
+  expect(gotoHref).toMatch(/\/runs\?agent=agt-ext-/)
+  const createdAgentId = new URL(gotoHref!, 'http://127.0.0.1:5180').searchParams.get('agent')!
   await expect(page.getByTestId('authorized-scope')).toContainText('受控外部接口（黑名单与 SSRF 已防护）')
 
-  // 4. 在详情区完成「销毁临时凭据」与「卸载此智能体 → 确认卸载」安全生命周期闭环
-  await expect(page.getByTestId('clear-agent-credentials-btn')).toBeVisible()
-  await page.getByTestId('clear-agent-credentials-btn').click()
-  await expect(page.getByTestId('agent-lifecycle-notice')).toBeVisible()
-  await expect(page.getByTestId('agent-lifecycle-notice')).toContainText('销毁')
+  // 4. 免密钥外部资产诚实展示静态安全标签，不误导展示「销毁临时凭据」按钮
+  await expect(page.getByTestId('agent-no-credential-tag')).toBeVisible()
+  await expect(page.getByTestId('agent-no-credential-tag')).toContainText('免密钥直连 · 无内存凭据')
+  await expect(page.getByTestId('clear-agent-credentials-btn')).toHaveCount(0)
 
+  // 未携带正确 X-Agent-Owner-Token 时 DELETE 必须返回 403 scope_denied
+  const unauthorizedDelete = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/v2/agents/${id}`, { method: 'DELETE' })
+    return { status: res.status, body: await res.json() }
+  }, createdAgentId)
+  expect(unauthorizedDelete.status).toBe(403)
+  expect(unauthorizedDelete.body.error_code).toBe('scope_denied')
+
+  // 携带会话级 owner_token 正常完成「卸载此智能体 → 确认卸载」并清理 sessionStorage
   await page.getByTestId('delete-agent-btn').click()
   await expect(page.getByTestId('confirm-delete-agent-btn')).toBeVisible()
   await page.getByTestId('confirm-delete-agent-btn').click()
@@ -301,7 +324,9 @@ test('外部智能体网站接入支持悬浮弹窗、四层保护盾、免密�
   await expect(page.getByTestId('external-target-count')).toContainText('0')
   await expect(page.getByTestId('agent-lifecycle-notice')).toBeVisible()
   await expect(page.getByTestId('agent-lifecycle-notice')).toContainText('已卸载')
-  await expect(page.getByTestId('clear-agent-credentials-btn')).toHaveCount(0)
+  await expect(page.getByTestId('agent-no-credential-tag')).toHaveCount(0)
+  const remainingOwnerTokens = await page.evaluate(() => sessionStorage.getItem('agentguard_ext_owner_tokens'))
+  expect(remainingOwnerTokens).toBeNull()
 
   // 5. 内置演示资产受保护，DELETE 返回 403 scope_denied
   const seedDelete = await page.evaluate(async () => {
@@ -310,4 +335,127 @@ test('外部智能体网站接入支持悬浮弹窗、四层保护盾、免密�
   })
   expect(seedDelete.status).toBe(403)
   expect(seedDelete.body.error_code).toBe('scope_denied')
+})
+
+test('确定性沙盒与真实模型口径严格区分且总览提供 5 分钟演示路线', async ({ page }) => {
+  await page.goto('/agents')
+  const modelField = page.getByTestId('agent-detail-model')
+  await expect(modelField).toBeVisible()
+  await expect(modelField).toHaveText('确定性安全沙盒（本地规则回放）')
+  await expect(modelField).not.toContainText('deepseek-chat')
+
+  await page.goto('/overview')
+  await expect(page.getByTestId('dashboard-baseline-mode')).toContainText('本地沙盒可复现')
+  // 未配置真实模型时必须诚实展示待配置，不得冒充 DeepSeek 实测
+  await expect(page.getByTestId('dashboard-live-model')).toContainText('真实模型未配置')
+  await expect(page.getByTestId('dashboard-live-model')).not.toContainText('DeepSeek 实测')
+  const banner = page.getByTestId('demo-route-banner')
+  await expect(banner).toBeVisible()
+  await expect(page.getByTestId('demo-route-live')).toHaveAttribute('href', '/agents?tab=live')
+  await expect(page.getByTestId('demo-route-reports')).toHaveAttribute('href', '/reports')
+  await expect(page.getByTestId('demo-route-findings')).toHaveAttribute('href', '/findings')
+})
+
+test('实时测试工作台与对照评测页打通小安上下文诊断入口', async ({ page }) => {
+  await page.goto('/agents?tab=live')
+  const liveBtn = page.getByTestId('xiaoan-diagnose-live-btn')
+  await expect(liveBtn).toBeVisible()
+  await expect(page.getByTestId('agent-dual-engine-preview')).toContainText('固定安全红线规则')
+  await expect(page.getByTestId('agent-dual-engine-preview')).toContainText('AI 语义复核')
+  await liveBtn.click()
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  await expect(page.locator('#xiaoan-question')).toHaveValue(/校园助手/)
+  await page.getByRole('button', { name: '关闭小安' }).click()
+
+  await page.goto('/reports')
+  const reportBtn = page.getByTestId('xiaoan-diagnose-report-btn')
+  await expect(reportBtn).toBeVisible()
+  await reportBtn.click()
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  await expect(page.getByTestId('xiaoan-panel')).toContainText('证据感知')
+  await expect(page.locator('#xiaoan-question')).toHaveValue(/对照评测/)
+})
+
+const capabilitiesPayload = (overrides: Record<string, unknown> = {}) => ({
+  public_read: true,
+  controlled_writes: true,
+  anonymous_writes: true,
+  writes_require_auth: false,
+  max_cases_per_run: 40,
+  async_tasks: false,
+  database: 'sqlite',
+  migrations: 'alembic',
+  auto_create_schema: true,
+  environment: 'mock',
+  llm_enabled: false,
+  write_token_configured: false,
+  private_reads_require_auth: false,
+  rate_limit_scope: 'per_process',
+  public_data_scope: 'mock_demo',
+  external_https_targets_enabled: true,
+  demo_target_enabled: true,
+  ...overrides,
+})
+
+test.describe('capabilities 未就绪时服务端环境变量 fail-closed', () => {
+  test.use({ serviceWorkers: 'block' })
+
+  test('接口返回前禁用 credential_env，返回后按环境恢复', async ({ page }) => {
+    let release: (() => void) | null = null
+    await page.route('**/api/v2/capabilities', async (route) => {
+      await new Promise<void>((resolve) => { release = resolve })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(capabilitiesPayload()),
+      })
+    })
+
+    await page.goto('/agents')
+    await page.getByTestId('connect-agent-btn').click()
+    await page.getByTestId('connect-mode-external').click()
+    await page.getByTestId('connect-advanced-auth').locator('summary').click()
+
+    // capabilities 仍在加载：即便未显式选择也必须禁用服务端环境变量选项
+    const authMode = page.getByTestId('connect-external-auth-mode')
+    await expect(authMode.locator('option[value="credential_env"]')).toHaveAttribute('disabled')
+    await expect(page.getByTestId('credential-env-restricted-hint')).toBeVisible()
+
+    // 接口返回且非公开演示（mock 环境）后恢复可选
+    release?.()
+    await expect(authMode.locator('option[value="credential_env"]')).not.toHaveAttribute('disabled')
+    await expect(page.getByTestId('credential-env-restricted-hint')).toHaveCount(0)
+  })
+
+  test('公开演示模式未携带控制键时服务端环境变量保持禁用', async ({ page }) => {
+    await page.route('**/api/v2/capabilities', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(capabilitiesPayload({ environment: 'production', anonymous_writes: true })),
+    }))
+
+    await page.goto('/agents')
+    await page.getByTestId('connect-agent-btn').click()
+    await page.getByTestId('connect-mode-external').click()
+    await page.getByTestId('connect-advanced-auth').locator('summary').click()
+
+    await expect(page.getByTestId('connect-external-auth-mode').locator('option[value="credential_env"]')).toHaveAttribute('disabled')
+    await expect(page.getByTestId('credential-env-restricted-hint')).toBeVisible()
+  })
+})
+
+test('小安面板已打开时再次一键诊断仍填入问题且不关闭面板', async ({ page }) => {
+  await page.goto('/reports')
+  const reportBtn = page.getByTestId('xiaoan-diagnose-report-btn')
+  await expect(reportBtn).toBeVisible()
+  await reportBtn.click()
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  await expect(page.locator('#xiaoan-question')).toHaveValue(/对照评测/)
+
+  // 面板保持打开、启动器已卸载：清空输入框后再次触发一键诊断，应直接重新填词且面板不关闭
+  await page.locator('#xiaoan-question').fill('')
+  await reportBtn.evaluate((el) => el.click())
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  await expect(page.locator('#xiaoan-question')).toHaveValue(/对照评测/)
+  await expect(page.locator('#xiaoan-question')).toBeFocused()
 })
