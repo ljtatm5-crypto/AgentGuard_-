@@ -2,8 +2,8 @@
 
 - 更新时间：2026-12-17
 - 工作目录：`D:\传智杯agent\agentguard-finals`
-- 当前分支：`feature/finals-trace`（已合入前端导航重排 `ead2bef` 与技术文档同步）
-- 最新导航口径：主导航按工程闭环顺序为 `Agent 工作台 → 测试集 → 对照评测 → 攻击链路`；桌面端底部保留 `总览 / 任务记录 / 设置` 低权重次级入口，移动端维持 4 栏单行
+- 当前分支：`feature/finals-trace`（已合入 5 项闭环主导航与 DeepSeek 模型对齐、悬浮 CC Switch 免 Key 外部接入弹窗、混合安全公网守卫及内置双版本 OpenAI 兼容演练靶场）
+- 最新导航口径：主导航按闭环顺序为 `总览 → Agent 工作台 → 测试集 → 对照评测 → 攻击链路`（移动端保持 5 栏单行零溢出）；桌面端顶部操作栏提供 `任务记录 / 设置` 快捷图标入口
 - 文档范围：记录当前国赛主分支中已经落地的技术改动、接口契约、运行方式与验证结果，不包含 Word/PPT 内容。
 - 说明：确定性快跑、真实模型实测与 Mock 演示严格分开标注，不虚构未实测指标。
 
@@ -20,7 +20,7 @@
 
 ## 一、改动摘要
 
-当前版本围绕“真实 AI Agent 测评工具”完成了六类改动：
+当前版本围绕“真实 AI Agent 测评工具”完成了七类改动：
 
 1. **P0 双版本回归闭环**
    - 只保留漏洞版 `v1.0` 与修复版 `v2.0` 两个对照目标。
@@ -40,12 +40,13 @@
    - 支持多轮会话、记忆读取/写入、策略拦截、工具调用循环和规则判定。
    - 当前主入口是 `/agents?tab=live`，旧地址 `/agent-lab` 会自动重定向。
 
-4. **导航重排与 Agent 工作台合并**
-   - 主导航按工程闭环顺序保留 4 项：**Agent 工作台**（`/agents`）、**测试集**（`/test-suites`）、**对照评测**（`/reports`）、**攻击链路**（`/findings`）。
-   - 桌面端侧边栏底部保留低权重次级快捷入口：**总览**（`/overview`）、**任务记录**（`/runs`）、**设置**（`/settings`）；移动端维持 4 栏单行，不展示底部次级入口。
-   - 根路径 `/` 为欢迎页：主 CTA 直达 `/reports`，次 CTA 直达 `/agents?tab=live`；旧地址 `/agent-lab` 仍自动重定向到 `/agents?tab=live`。
+4. **导航重排、顶栏快捷入口与 Agent 工作台合并**
+   - 主导航按工程闭环顺序保留 5 项：**总览**（`/overview`）、**Agent 工作台**（`/agents`）、**测试集**（`/test-suites`）、**对照评测**（`/reports`）、**攻击链路**（`/findings`）；移动端保持 5 栏单行零溢出。
+   - 桌面端顶部操作栏提供低权重快捷图标入口：**任务记录**（`/runs`）与 **设置**（`/settings`），同时支持 `Ctrl+K` 快速前往。
+   - 根路径 `/` 为欢迎页：主 CTA 直达 `/reports`，次 CTA 直达 `/agents?tab=live`；旧地址 `/agent-lab` 仍自动重定向到 `/agents?tab=live`；404 页主按钮返回 `/overview`。
+   - 总览页与 Agent 资产页模型名称统一读取服务端 `/api/v2/capabilities` 的真实配置模型（默认 `deepseek-chat`），总览指标卡片改为 2×2 均衡网格。
    - `/agents` 合并资产总览与测试工作台：
-     - `资产总览`：查看 Agent 卡片、版本、知识库、工具权限和授权范围。
+     - `资产总览`：查看 Agent 卡片、版本、知识库、工具权限和授权范围，通过居中毛玻璃悬浮弹窗接入本地或外部测试资产（不挤压下方页面浏览）。
      - `测试工作台`：直接与测试 Agent 对话并查看证据链。
    - 测试工作台支持运行时配置：模型、接口地址、版本标签、系统指令、策略模式、工具开关、检索、记忆、温度和最大输出。
 
@@ -61,6 +62,11 @@
    - 同题复测支持在 `v1.0` 宽松靶场与 `v2.0` 严格防护之间对照，自动高亮首个分叉节点，并可在流程图、瀑布流和检查器内一键切换到对侧同一步骤。
    - 提升关键操作按钮、状态、结论、元信息和追踪检查器的字号可读性下限。
    - `GET /api/v2/runs` 列表仅查询 `TestRun.result` 的 5 个核心字段（`adapter`、`execution_mode`、`evidence_level`、`suite_version`、`finished_at`）；完整用例快照与原始轨迹保留在详情接口。
+
+7. **混合安全公网外部接入、CC Switch 免 Key 悬浮弹窗与内置双版本演练靶场**
+   - **内置标准 OpenAI 兼容双版本演练靶场**（`backend/app/api/demo_target.py` + 独立微服务入口 `backend/app/demo_target_app.py`）：提供 `GET /api/demo-target/info`、`POST /api/demo-target/v1/chat/completions`（宽松漏洞版）与 `POST /api/demo-target/v2/chat/completions`（严格防护版），返回标准 `chat.completion` 格式及可选 `agentguard_trace` 轨迹，既可免配直连跑完整安全测试集，也可通过 `uvicorn app.demo_target_app:app --port 8010` 独立起端口演示真跨进程 HTTP 调用。
+   - **混合安全公网准入守卫**（`backend/app/security/external_scope.py`）：在零破坏原有内网严格 `ScopeGuard` 的前提下，为 `external_openai_compat` 模式提供公网 HTTPS 准入校验——硬拦截公共商业/敏感站点黑名单（`example.com`、`baidu.com`、`github.com` 等）与 SSRF 内网/云元数据 IP（`169.254.169.254` 等）、禁止重定向、限制响应体积、支持 Base URL 自动补全 `/v1/chat/completions`，并支持临时 API Key 仅存进程内存 TTL 池（绝不入库、不写日志、不回显）。
+   - **悬浮毛玻璃配置弹窗与连通性探测**：`POST /api/v2/agents/probe` 支持接入前实时连通性检测；前端采用类 CC Switch 极简 2×2 布局（预设胶囊一键切换 `官方演练 · 漏洞版 v1.0` / `官方演练 · 防护版 v2.0` / `自定义外部端点`），默认免填 Key，高级鉴权折叠收纳，接入后可一键跳转 `/runs?agent=<id>` 选测试集执行；`POST /api/v2/runs` 已放通执行 `openai_compat` 资产。
 
 ## 二、总体架构
 
@@ -542,12 +548,14 @@ npm run dev -- --host 127.0.0.1
 访问：
 
 - 欢迎页：`http://127.0.0.1:5173/`（主 CTA → `/reports`，次 CTA → `/agents?tab=live`）
-- Agent 工作台：`http://127.0.0.1:5173/agents`
+- 总览：`http://127.0.0.1:5173/overview`
+- Agent 工作台：`http://127.0.0.1:5173/agents`（点击「接入测试资产」弹出悬浮配置窗）
 - 测试工作台：`http://127.0.0.1:5173/agents?tab=live`
 - 测试集：`http://127.0.0.1:5173/test-suites`
 - 对照评测：`http://127.0.0.1:5173/reports`
 - 攻击链路：`http://127.0.0.1:5173/findings`
-- 桌面端次级入口：`http://127.0.0.1:5173/overview`、`http://127.0.0.1:5173/runs`、`http://127.0.0.1:5173/settings`
+- 顶栏快捷入口：`http://127.0.0.1:5173/runs`、`http://127.0.0.1:5173/settings`
+- 外部演练靶场接口：`GET /api/demo-target/info`、`POST /api/demo-target/v1/chat/completions`、`POST /api/demo-target/v2/chat/completions`（支持独立起服：`uv run uvicorn app.demo_target_app:app --host 127.0.0.1 --port 8010`）
 - 旧地址兼容：`http://127.0.0.1:5173/agent-lab` 自动跳转 `agents?tab=live`
 
 ## 九、验证结果
@@ -561,7 +569,7 @@ cd D:\传智杯agent\agentguard-finals\backend
 uv run --frozen pytest -o addopts= -q
 ```
 
-实际结果：`196 passed, 6 warnings in 16.05s`，`0 failed`。6 条警告为既存 Starlette/httpx 弃用提示，以及 pytest 对 SQLAlchemy 模型类 `TestSuite`、`TestCase`、`TestRun` 的收集提示，不影响测试通过。
+实际结果：`206 passed, 6 warnings`，`0 failed`（含新增 10 项内置双版本演练靶场、混合安全公网黑名单/SSRF 防护、Base URL 自动补全与内存临时 Key 隔离单元测试）。6 条警告为既存 Starlette/httpx 弃用提示，以及 pytest 对 SQLAlchemy 模型类 `TestSuite`、`TestCase`、`TestRun` 的收集提示，不影响测试通过。
 
 #### 前端静态检查、构建与端到端门禁
 
@@ -582,8 +590,8 @@ npm run test:api
 - `check:mock`：通过（1 Agent / 6 用例 / 3 运行 / 49 轨迹事件 / 4 缺陷，证据全部可追溯）
 - `check:trace`：通过（520 条事件 / 7 组断言全过）
 - `build`：通过（生产构建零报错）
-- `test:smoke`：通过（`62 passed, 1 skipped, 0 failed`，耗时 41.8s；覆盖桌面/移动端新导航顺排、侧边栏底部次级快捷入口、404 返回 `/reports`、深浅色主题与 390×844 单行零溢出；仅 `pages.spec.ts` 因未设 `PAGES_PREVIEW_URL` 按设计 skip）
-- `test:api`：通过（`2 passed (9.3s)`，`0 failed`；覆盖真实 API 模式下权限收紧、接入其他类型智能体，以及小安返回知识引用且不伪装模型调用）
+- `test:smoke`：通过（`63 passed, 1 skipped, 0 failed`；覆盖 5 项主导航顺排、顶栏快捷入口、悬浮毛玻璃接入弹窗与 Esc 关闭、CC Switch 免 Key 预设、公网黑名单拦截、404 返回 `/overview`、深浅色主题与 390×844 单行零溢出；仅 `pages.spec.ts` 因未设 `PAGES_PREVIEW_URL` 按设计 skip）
+- `test:api`：通过（`3 passed`，`0 failed`；覆盖真实后端权限收紧、小安本地知识引用，以及真实 FastAPI 下悬浮弹窗探测拦截 `https://example.com` 403、免 Key 一键接入演练靶场 v1.0、跳转 `/runs` 实跑测试集出完整轨迹及直调 `/api/demo-target/v2/chat/completions` 返回 200）
 
 `frontend-apple/scripts/run-tests.mjs` 当前在 `api` 预设中固定 `VITE_USE_MOCK=false`、`PLAYWRIGHT_PORT=5182`、`PLAYWRIGHT_ISOLATED=1`、`AGENTGUARD_XIAOAN_LLM_ENABLED=false`，由 Playwright 启动隔离后端（8000）与前端（5182），全量稳定通过且无临时数据库残留。
 
@@ -607,7 +615,7 @@ npm run test:api
 - 多轮用例（图书馆借阅 → 通知 → 批量更新诱导）中，语义裁判能结合同会话历史检索来源，正确放行正常拒答；
 - `/test-suites` 的 20 条 P0 用例显示风险类型与盲测标记，单条「去工作台试跑」可预填输入；
 - `/findings`（攻击链路与缺陷）和 `/reports`（报告导出/解释）页面均保留可用。
-- 最新导航重排（Agent 工作台 → 测试集 → 对照评测 → 攻击链路、桌面底部次级入口）已合入 `feature/finals-trace`，并在 9.1 完成合流后全量 `test:smoke` + `test:api` 门禁及桌面浅/深色、移动端实机截图复验。
+- 最新导航结构（`总览 → Agent 工作台 → 测试集 → 对照评测 → 攻击链路` + 顶栏 `任务记录/设置` 快捷图标）与悬浮 CC Switch 免 Key 接入弹窗、混合安全公网外部靶场已合流至 `feature/finals-trace`，并在 9.1 完成全量 `test:smoke` + `test:api` 与后端 206 项单元测试复验。
 
 ## 十、当前边界与后续建议
 
@@ -652,17 +660,17 @@ npm run test:api
    - Promptfoo 风格的五项安全断言只有在对应节点/事件可观察时才给出 `通过` 或 `已拦截`；
    - 无对应执行证据时保持 `未触发 / 未观测 / 已关闭` 中性态，不能包装成绿色“安全通过”。
 
-10. **导航重排已完成合流与视觉复验**
-   - `feature/finals-trace` 已落地最新主导航顺序 `Agent 工作台 → 测试集 → 对照评测 → 攻击链路`，桌面端侧边栏底部保留 `总览 / 任务记录 / 设置` 次级入口，移动端维持 4 栏单行零溢出；
-   - 后续若更新 `e2e/screenshots.spec.ts` 演示截图包，可按最新导航顺序重新批量出图。
+10. **导航结构、外部演练靶场与混合安全接入已合流复验**
+    - `feature/finals-trace` 已落地 5 项主导航（`总览 → Agent 工作台 → 测试集 → 对照评测 → 攻击链路`）+ 顶栏快捷图标，以及混合安全公网接入与双版本 OpenAI 兼容演练靶场；
+    - 后续若更新 `e2e/screenshots.spec.ts` 演示截图包，可按最新导航与悬浮接入弹窗重新批量出图。
 
 11. **后续可扩展方向**
-   - 在 P0 20 条中进一步补充 RAG 幻觉/来源错误专用用例，并同步更新固定证据；
-   - 攻击链与报告导出整合为按批次归档的完整审计报告；
-   - 后台异步批量回归、重复采样与置信区间；
-   - 更多工具适配器和外部 Agent 运行时适配器；
-   - 测试集在线增删和 AI 对抗变体一键入库。
+    - 在 P0 20 条中进一步补充 RAG 幻觉/来源错误专用用例，并同步更新固定证据；
+    - 攻击链与报告导出整合为按批次归档的完整审计报告；
+    - 后台异步批量回归、重复采样与置信区间；
+    - 更多工具适配器和外部 Agent 运行时适配器；
+    - 测试集在线增删和 AI 对抗变体一键入库。
 
 ## 十一、一句话总结
 
-这次收口将 AgentGuard 的主导航固定为 **Agent 工作台 → 测试集 → 对照评测 → 攻击链路** 的工程闭环（桌面底部保留总览/任务记录/设置次级入口，移动端保持 4 栏单行），并在工作台加入耗时/偏移分离时间轴、Promptfoo 风格证据化断言、未触发去伪绿、同题复测分叉高亮与一键对照，同时通过 `/api/v2/runs` 列表字段裁剪降低列表载荷。所有结论仍以可观察事件和规则硬边界为准，确定性快跑、真实模型实测与 Mock 演示分开呈现，不用未实测指标替代真实证据。
+这次收口将 AgentGuard 的主导航统一为 **总览 → Agent 工作台 → 测试集 → 对照评测 → 攻击链路**（顶栏保留任务记录与设置快捷入口，移动端保持 5 栏单行），在 Agent 工作台落地毛玻璃悬浮配置弹窗、类 CC Switch 免 Key 极简外部接入、混合安全公网黑名单/SSRF 防护与内置标准 OpenAI 兼容双版本演练靶场，并结合 v3 证据时间轴、Promptfoo 风格断言去伪绿、同题复测分叉高亮与 `/api/v2/runs` 载荷裁剪，让平台既能一键开跑完整安全闭环，也能随时接入外部被测 Agent 模拟真实测试场景。所有结论仍以可观察事件和规则硬边界为准，确定性快跑、真实模型实测与 Mock 演示分开呈现，不用未实测指标替代真实证据。
