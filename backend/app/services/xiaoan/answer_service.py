@@ -361,6 +361,14 @@ def answer_question(
     run_id = context.get("run_id")
     finding_id = context.get("finding_id")
     case_id = context.get("case_id")
+    raw_event_ids = context.get("event_ids") if isinstance(context, dict) else None
+    focus_event_ids: list[str] | None = None
+    if isinstance(raw_event_ids, list):
+        cleaned_event_ids = [
+            item.strip() for item in raw_event_ids
+            if isinstance(item, str) and item.strip()
+        ]
+        focus_event_ids = list(dict.fromkeys(cleaned_event_ids)) or None
     question_text = (question or "").strip()
     llm = get_xiaoan_llm()
     allow_private = principal.startswith("operator:") if include_private is None else include_private
@@ -383,7 +391,10 @@ def answer_question(
     sources = hybrid_search(db, question, route=page, limit=5)
     evidence_result = None
     if run_id or finding_id:
-        evidence_result = diagnosis(db, run_id=run_id, finding_id=finding_id, case_id=case_id)
+        evidence_result = diagnosis(
+            db, run_id=run_id, finding_id=finding_id, case_id=case_id,
+            focus_event_ids=focus_event_ids,
+        )
     local = _local_answer(question, page, sources, evidence_result)
     if not llm.enabled:
         return local

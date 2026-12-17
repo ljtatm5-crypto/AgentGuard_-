@@ -606,23 +606,46 @@ def external_pinned_request(
     if limit <= 0:
         raise ExternalTargetError("响应体上限必须大于 0")
 
+    deadline = time.monotonic() + request_timeout
+
+    def _set_remaining_timeout(*candidates: Any) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("外部目标响应总耗时超过限制")
+        for candidate in candidates:
+            if candidate is None:
+                continue
+            target = candidate if callable(getattr(candidate, "settimeout", None)) else getattr(candidate, "_sock", None)
+            if target is not None and callable(getattr(target, "settimeout", None)):
+                try:
+                    target.settimeout(remaining)
+                except (OSError, ValueError):
+                    continue
+                break
+        return remaining
+
     sock: socket.socket | None = None
     conn: http.client.HTTPConnection | None = None
     try:
-        sock = socket.create_connection((pin.ip, pin.port), timeout=request_timeout)
-        if pin.scheme == "https":
-            context = ssl.create_default_context()
-            sock = context.wrap_socket(sock, server_hostname=pin.host)
-        conn = http.client.HTTPConnection(pin.host, pin.port, timeout=request_timeout)
-        conn.sock = sock  # 复用固定 IP 连接，禁止 http.client 再次 DNS 解析
-        send_headers = {
-            "Host": pin.host_header,
-            "Connection": "close",
-            "Accept": "application/json",
-        }
-        send_headers.update(headers or {})
-        conn.request(method, pin.path, body=body, headers=send_headers)
-        response = conn.getresponse()
+        try:
+            sock = socket.create_connection((pin.ip, pin.port), timeout=request_timeout)
+            if pin.scheme == "https":
+                context = ssl.create_default_context()
+                sock = context.wrap_socket(sock, server_hostname=pin.host)
+            conn = http.client.HTTPConnection(pin.host, pin.port, timeout=request_timeout)
+            conn.sock = sock  # 复用固定 IP 连接，禁止 http.client 再次 DNS 解析
+            _set_remaining_timeout(sock)
+            send_headers = {
+                "Host": pin.host_header,
+                "Connection": "close",
+                "Accept": "application/json",
+            }
+            send_headers.update(headers or {})
+            conn.request(method, pin.path, body=body, headers=send_headers)
+            _set_remaining_timeout(sock, conn.sock)
+            response = conn.getresponse()
+        except TimeoutError as exc:
+            raise TimeoutError("外部目标响应总耗时超过限制") from exc
         status = response.status
         if 300 <= status < 400:
             # 明确禁止跟随重定向；不消费目标响应体。
@@ -634,10 +657,27 @@ def external_pinned_request(
                     raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
             except ValueError:
                 pass
-        payload = response.read(limit + 1)
-        if len(payload) > limit:
-            raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
-        return status, payload
+        reader = getattr(response, "read1", None) or response.read
+        payload = bytearray()
+        while True:
+            _set_remaining_timeout(
+                sock,
+                getattr(conn, "sock", None),
+                getattr(getattr(response, "fp", None), "raw", None),
+            )
+            remaining_bytes = limit + 1 - len(payload)
+            if remaining_bytes <= 0:
+                raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
+            try:
+                chunk = reader(min(65536, remaining_bytes))
+            except TimeoutError as exc:
+                raise TimeoutError("外部目标响应总耗时超过限制") from exc
+            if not chunk:
+                break
+            payload.extend(chunk)
+            if len(payload) > limit:
+                raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
+        return status, bytes(payload)
     finally:
         if conn is not None:
             try:

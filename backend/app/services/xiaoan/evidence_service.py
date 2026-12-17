@@ -160,11 +160,18 @@ def finding_evidence(db: Session, finding_id: str) -> dict[str, Any] | None:
     return evidence
 
 
-def diagnosis(db: Session, *, run_id: str | None = None, finding_id: str | None = None, case_id: str | None = None) -> dict[str, Any]:
+def diagnosis(
+    db: Session,
+    *,
+    run_id: str | None = None,
+    finding_id: str | None = None,
+    case_id: str | None = None,
+    focus_event_ids: list[str] | None = None,
+) -> dict[str, Any]:
     if finding_id:
         evidence = finding_evidence(db, finding_id)
     elif run_id:
-        evidence = run_evidence(db, run_id, case_id)
+        evidence = run_evidence(db, run_id, case_id, focus_event_ids=focus_event_ids)
     else:
         evidence = None
     if evidence is None:

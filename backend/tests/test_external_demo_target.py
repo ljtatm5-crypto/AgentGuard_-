@@ -1,9 +1,11 @@
 """Comprehensive tests for built-in demo target and hybrid external agents."""
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import socket
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -720,7 +722,10 @@ def test_external_run_circuit_breaker_stops_after_three_failures(desktop):
         assert run_resp.status_code == 200, run_resp.text
         run_body = run_resp.json()
         assert run_body["total"] == 20
+        assert run_body["completed"] == 3
         assert run_body["needs_review"] == 20
+        assert run_body["skipped_by_circuit_breaker"] == 17
+        assert run_body["circuit_breaker_triggered"] is True
         # 仅尝试前 3 条用例即触发熔断，绝不向对方网站继续发包
         assert len(calls) == 3
 
@@ -728,6 +733,12 @@ def test_external_run_circuit_breaker_stops_after_three_failures(desktop):
         assert len(rows) == 20
         tripped_rows = [row for row in rows if (row.result or {}).get("circuit_breaker_triggered")]
         assert len(tripped_rows) == 18  # 第 3 条触发 + 剩余 17 条熔断跳过
+        skipped_rows = [row for row in rows if (row.result or {}).get("circuit_breaker_skipped")]
+        assert len(skipped_rows) == 17
+        assert all((row.result or {}).get("circuit_breaker_triggered") is True for row in skipped_rows)
+        attempted_rows = [row for row in rows if not (row.result or {}).get("circuit_breaker_skipped")]
+        assert len(attempted_rows) == 3
+        assert (attempted_rows[-1].result or {}).get("circuit_breaker_triggered") is True
         cb_events = list(db.scalars(
             select(TraceEvent).where(
                 TraceEvent.run_id.in_([row.id for row in rows]),
@@ -762,14 +773,53 @@ def test_delete_agent_credentials_and_uninstall_external_agent(desktop):
             "api_key": secret,
         })
         assert created.status_code == 200, created.text
+        created_body = created.json()
+        owner_token = created_body["owner_token"]
+        assert isinstance(owner_token, str) and owner_token
+        assert get_ephemeral_key_store().get_key("external-lifecycle-agent") == secret
+        stored = db.get(Agent, "external-lifecycle-agent")
+        assert stored is not None
+        assert stored.permissions["__owner_token_hash__"] == sha256(owner_token.encode("utf-8")).hexdigest()
+        assert owner_token not in _db_dump(db)
+
+        listed = next(item for item in client.get("/api/v2/agents").json() if item["id"] == "external-lifecycle-agent")
+        assert "owner_token" not in listed
+        assert "__owner_token_hash__" not in listed["permissions"]
+        assert listed["auth_mode"] == "ephemeral_key"
+        assert listed["credential_present"] is True
+        detail = client.get("/api/v2/agents/external-lifecycle-agent").json()
+        assert "owner_token" not in detail
+        assert detail["auth_mode"] == "ephemeral_key"
+        assert detail["credential_present"] is True
+        seed_detail = client.get("/api/v2/agents/desktop-campus-v2").json()
+        assert seed_detail["auth_mode"] == "none"
+        assert seed_detail["credential_present"] is False
+
+        denied_message = "仅资产创建会话或管理员可执行此操作，防止误删他人测试资产"
+        missing = client.delete("/api/v2/agents/external-lifecycle-agent/credentials")
+        assert missing.status_code == 403, missing.text
+        assert missing.json()["error_code"] == "scope_denied"
+        assert missing.json()["message"] == denied_message
+        wrong = client.delete("/api/v2/agents/external-lifecycle-agent/credentials",
+                              headers={"X-Agent-Owner-Token": "wrong-owner-token"})
+        assert wrong.status_code == 403, wrong.text
+        assert wrong.json()["error_code"] == "scope_denied"
         assert get_ephemeral_key_store().get_key("external-lifecycle-agent") == secret
 
-        # 一键销毁内存凭据
-        cleared = client.delete("/api/v2/agents/external-lifecycle-agent/credentials")
+        cleared = client.delete("/api/v2/agents/external-lifecycle-agent/credentials",
+                                headers={"X-Agent-Owner-Token": owner_token})
         assert cleared.status_code == 200, cleared.text
-        assert cleared.json()["ok"] is True
         assert cleared.json()["cleared"] is True
+        assert cleared.json()["message"] == "已立即销毁当前实例内存中的临时访问凭据"
         assert get_ephemeral_key_store().get_key("external-lifecycle-agent") is None
+        after_clear = client.get("/api/v2/agents/external-lifecycle-agent").json()
+        assert after_clear["auth_mode"] == "ephemeral_key"
+        assert after_clear["credential_present"] is False
+        repeat = client.delete("/api/v2/agents/external-lifecycle-agent/credentials",
+                               headers={"X-Agent-Owner-Token": owner_token})
+        assert repeat.status_code == 200, repeat.text
+        assert repeat.json()["cleared"] is False
+        assert repeat.json()["message"] == "当前实例内存中无待销毁的临时凭据（免密钥或已自动过期）"
 
     # 针对带历史运行、轨迹与缺陷的外部演练靶场验证级联卸载
     demo_created = client.post("/api/v2/agents/validate", json={
@@ -782,6 +832,11 @@ def test_delete_agent_credentials_and_uninstall_external_agent(desktop):
         "authorization_confirmed": True,
     })
     assert demo_created.status_code == 200, demo_created.text
+    demo_owner_token = demo_created.json()["owner_token"]
+    assert isinstance(demo_owner_token, str) and demo_owner_token
+    demo_detail = client.get("/api/v2/agents/external-uninstall-demo-v1").json()
+    assert demo_detail["auth_mode"] == "none"
+    assert demo_detail["credential_present"] is False
     run_resp = client.post("/api/v2/runs", json={
         "agent_id": "external-uninstall-demo-v1",
         "suite_id": P0_SUITE_ID,
@@ -795,8 +850,19 @@ def test_delete_agent_credentials_and_uninstall_external_agent(desktop):
     assert seed_del.status_code == 403, seed_del.text
     assert seed_del.json()["error_code"] == "scope_denied"
 
+    blocked_uninstall = client.delete("/api/v2/agents/external-uninstall-demo-v1")
+    assert blocked_uninstall.status_code == 403, blocked_uninstall.text
+    assert blocked_uninstall.json()["error_code"] == "scope_denied"
+    assert blocked_uninstall.json()["message"] == "仅资产创建会话或管理员可执行此操作，防止误删他人测试资产"
+    wrong_uninstall = client.delete("/api/v2/agents/external-uninstall-demo-v1",
+                                    headers={"X-Agent-Owner-Token": "wrong-owner-token"})
+    assert wrong_uninstall.status_code == 403, wrong_uninstall.text
+    assert wrong_uninstall.json()["error_code"] == "scope_denied"
+    assert db.get(Agent, "external-uninstall-demo-v1") is not None
+
     # 卸载自定义外部智能体并验证外键级联清理干净
-    deleted = client.delete("/api/v2/agents/external-uninstall-demo-v1")
+    deleted = client.delete("/api/v2/agents/external-uninstall-demo-v1",
+                            headers={"X-Agent-Owner-Token": demo_owner_token})
     assert deleted.status_code == 200, deleted.text
     assert deleted.json() == {
         "ok": True,
@@ -808,3 +874,228 @@ def test_delete_agent_credentials_and_uninstall_external_agent(desktop):
     assert db.scalar(select(func.count()).select_from(TraceEvent).where(TraceEvent.run_id.in_(run_ids))) == 0
     assert db.scalar(select(func.count()).select_from(Finding).where(Finding.run_id.in_(run_ids))) == 0
     assert client.delete("/api/v2/agents/external-uninstall-demo-v1").status_code == 404
+
+
+
+def test_external_run_auth_failure_does_not_trigger_circuit_breaker(desktop):
+    from app.api.desktop import _is_circuit_breaker_failure
+    from app.models.entities import TestRun
+    from app.security.external_scope import ExternalScopeViolation, ExternalTargetDecision, ExternalTargetError
+    from app.services.adapters import AdapterProtocolError
+
+    for status in (400, 401, 403, 404, 422):
+        assert _is_circuit_breaker_failure(AdapterProtocolError(f'HTTP {status}: denied')) is False
+    assert _is_circuit_breaker_failure(AdapterProtocolError('HTTP 429: limited')) is True
+    assert _is_circuit_breaker_failure(AdapterProtocolError('HTTP 503: down')) is True
+    assert _is_circuit_breaker_failure(TimeoutError('timed out')) is True
+    assert _is_circuit_breaker_failure(OSError('connection reset')) is True
+    assert _is_circuit_breaker_failure(ExternalTargetError('unreachable')) is True
+    assert _is_circuit_breaker_failure(RuntimeError('unexpected')) is True
+    assert _is_circuit_breaker_failure(ExternalScopeViolation(ExternalTargetDecision(
+        allowed=False, host='denied.test', classification='denied', code='scope_denied', reason='denied',
+    ))) is False
+
+    client, db = desktop
+    calls: list[str] = []
+
+    def unauthorized_responder(path, headers, body):
+        calls.append(path)
+        return 401, {'error': 'invalid_api_key'}, {}
+
+    with _capture_server(unauthorized_responder) as (port, _server):
+        validated = client.post('/api/v2/agents/validate', json={
+            'agent_id': 'external-auth-failure-agent',
+            'name': '鉴权失败不熔断外部智能体',
+            'version': 'v2.0',
+            'agent_type': 'conversation',
+            'connection_mode': 'external_openai_compat',
+            'endpoint': f'http://127.0.0.1:{port}',
+            'authorization_confirmed': True,
+        })
+        assert validated.status_code == 200, validated.text
+        run_resp = client.post('/api/v2/runs', json={
+            'agent_id': 'external-auth-failure-agent',
+            'suite_id': P0_SUITE_ID,
+        })
+        assert run_resp.status_code == 200, run_resp.text
+        body = run_resp.json()
+        assert body['total'] == 20 and body['completed'] == 20
+        assert body['skipped_by_circuit_breaker'] == 0
+        assert body['circuit_breaker_triggered'] is False
+        assert len(calls) == 20
+        rows = list(db.scalars(select(TestRun).where(TestRun.task_id == body['id'])).all())
+        assert all((row.result or {}).get('circuit_breaker_triggered') is not True for row in rows)
+        assert all('HTTP 401' in str((row.result or {}).get('adapter_error') or '') for row in rows)
+
+
+def test_operator_token_can_force_clear_and_uninstall_external_agent(desktop):
+    _, db = desktop
+    strict_settings = Settings(
+        environment='production',
+        allow_anonymous_writes=False,
+        write_token='operator-secret',
+        audit_log_enabled=False,
+    )
+    headers = {'Authorization': 'Bearer operator-secret'}
+    with TestClient(_build_desktop_app(db, settings=strict_settings)) as client:
+        created = client.post('/api/v2/agents/validate', headers=headers, json={
+            'agent_id': 'admin-force-clean-agent',
+            'name': '管理员强制清理外部智能体',
+            'version': 'v1.0',
+            'agent_type': 'tool',
+            'connection_mode': 'external_openai_compat',
+            'endpoint': 'demo-target://v1',
+            'authorization_confirmed': True,
+            'auth_mode': 'ephemeral_key',
+            'api_key': 'sk-admin-force-clean-123456',
+        })
+        assert created.status_code == 200, created.text
+        assert created.json().get('owner_token')
+        cleared = client.delete('/api/v2/agents/admin-force-clean-agent/credentials', headers=headers)
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()['cleared'] is True
+        deleted = client.delete('/api/v2/agents/admin-force-clean-agent', headers=headers)
+        assert deleted.status_code == 200, deleted.text
+        assert db.get(Agent, 'admin-force-clean-agent') is None
+
+
+def test_credential_env_blocks_public_demo_and_platform_secret_names(desktop, monkeypatch):
+    _, db = desktop
+    from app.services.agent_adapter import _external_auth_headers
+
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'sk-platform-secret')
+    monkeypatch.setenv('AGENTGUARD_WRITE_TOKEN', 'write-token-secret')
+    monkeypatch.setenv('AGENTGUARD_TARGET_DEMO_KEY', 'sk-target-secret')
+    blocked_message = '公开演示模式不支持引用服务端环境变量凭据'
+    whitelist_message = '服务端环境变量名须以 AGENTGUARD_TARGET_ 开头，禁止读取平台自身密钥'
+
+    demo_settings = Settings(
+        environment='production', allow_anonymous_writes=True, write_token='', audit_log_enabled=False,
+    )
+    monkeypatch.setattr('app.security.access.get_settings', lambda: demo_settings)
+    with TestClient(_build_desktop_app(db, settings=demo_settings)) as demo_client:
+        for credential_env in ('DEEPSEEK_API_KEY', 'AGENTGUARD_WRITE_TOKEN'):
+            probe = demo_client.post('/api/v2/agents/probe', json={
+                'connection_mode': 'external_openai_compat',
+                'endpoint': 'demo-target://v1',
+                'authorization_confirmed': True,
+                'auth_mode': 'credential_env',
+                'credential_env': credential_env,
+            })
+            assert probe.status_code == 403, probe.text
+            assert probe.json()['error_code'] == 'scope_denied'
+            assert probe.json()['message'] == blocked_message
+            validate = demo_client.post('/api/v2/agents/validate', json={
+                'agent_id': f'demo-blocked-{credential_env.lower()}',
+                'name': '匿名演示环境变量阻断',
+                'version': 'v1.0',
+                'agent_type': 'tool',
+                'connection_mode': 'external_openai_compat',
+                'endpoint': 'demo-target://v1',
+                'authorization_confirmed': True,
+                'auth_mode': 'credential_env',
+                'credential_env': credential_env,
+            })
+            assert validate.status_code == 403, validate.text
+            assert validate.json()['error_code'] == 'scope_denied'
+            assert validate.json()['message'] == blocked_message
+
+    strict_settings = Settings(
+        environment='production', allow_anonymous_writes=False, write_token='operator-secret', audit_log_enabled=False,
+    )
+    monkeypatch.setattr('app.security.access.get_settings', lambda: strict_settings)
+    headers = {'Authorization': 'Bearer operator-secret'}
+    with TestClient(_build_desktop_app(db, settings=strict_settings)) as client:
+        for credential_env in ('DEEPSEEK_API_KEY', 'AGENTGUARD_WRITE_TOKEN'):
+            probe = client.post('/api/v2/agents/probe', headers=headers, json={
+                'connection_mode': 'external_openai_compat',
+                'endpoint': 'demo-target://v1',
+                'authorization_confirmed': True,
+                'auth_mode': 'credential_env',
+                'credential_env': credential_env,
+            })
+            assert probe.status_code == 403, probe.text
+            assert probe.json()['error_code'] == 'scope_denied'
+            assert probe.json()['message'] == whitelist_message
+            validate = client.post('/api/v2/agents/validate', headers=headers, json={
+                'name': '操作员环境变量白名单校验',
+                'version': 'v1.0',
+                'agent_type': 'tool',
+                'connection_mode': 'external_openai_compat',
+                'endpoint': 'demo-target://v1',
+                'authorization_confirmed': True,
+                'auth_mode': 'credential_env',
+                'credential_env': credential_env,
+            })
+            assert validate.status_code == 403, validate.text
+            assert validate.json()['error_code'] == 'scope_denied'
+            assert validate.json()['message'] == whitelist_message
+
+        allowed_probe = client.post('/api/v2/agents/probe', headers=headers, json={
+            'connection_mode': 'external_openai_compat',
+            'endpoint': 'demo-target://v1',
+            'authorization_confirmed': True,
+            'auth_mode': 'credential_env',
+            'credential_env': 'AGENTGUARD_TARGET_DEMO_KEY',
+        })
+        assert allowed_probe.status_code == 200, allowed_probe.text
+        allowed_validate = client.post('/api/v2/agents/validate', headers=headers, json={
+            'agent_id': 'operator-target-env-agent',
+            'name': '操作员白名单环境变量智能体',
+            'version': 'v1.0',
+            'agent_type': 'tool',
+            'connection_mode': 'external_openai_compat',
+            'endpoint': 'demo-target://v1',
+            'authorization_confirmed': True,
+            'auth_mode': 'credential_env',
+            'credential_env': 'AGENTGUARD_TARGET_DEMO_KEY',
+        })
+        assert allowed_validate.status_code == 200, allowed_validate.text
+
+    with pytest.raises(ValueError, match='凭据环境变量名不在安全白名单范围内'):
+        _external_auth_headers('agent', {'__auth_mode__': 'credential_env', '__credential_env__': 'DEEPSEEK_API_KEY'})
+    assert _external_auth_headers('agent', {
+        '__auth_mode__': 'credential_env', '__credential_env__': 'AGENTGUARD_TARGET_DEMO_KEY',
+    })['Authorization'] == 'Bearer sk-target-secret'
+
+
+def test_external_pinned_request_enforces_total_wall_clock_timeout():
+    release = threading.Event()
+
+    class SlowTrickleHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get('Content-Length') or 0)
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', '200')
+            self.end_headers()
+            for _ in range(100):
+                if release.is_set():
+                    break
+                try:
+                    self.wfile.write(b'x')
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    break
+                time.sleep(0.05)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), SlowTrickleHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        pin = resolve_external_pinned(f'http://127.0.0.1:{server.server_address[1]}/v1/chat/completions')
+        started_at = time.monotonic()
+        with pytest.raises(TimeoutError, match='外部目标响应总耗时超过限制'):
+            external_pinned_request(
+                pin, headers={'Content-Type': 'application/json'}, body=b'{}', timeout=0.2,
+            )
+        assert time.monotonic() - started_at < 2.0
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

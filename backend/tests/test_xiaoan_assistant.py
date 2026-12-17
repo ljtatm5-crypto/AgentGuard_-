@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -363,3 +363,40 @@ def test_workspace_snapshot_hides_private_records_from_anonymous_callers():
             assert "1 个未关闭缺陷" in op_answer["conclusion"]
 
 
+
+def test_chat_context_event_ids_focuses_requested_trace_event():
+    engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        ensure_xiaoan_knowledge(db)
+        seed_evidence(db)
+        target = db.scalar(
+            select(TraceEvent)
+            .where(TraceEvent.type == 'tool_call')
+            .order_by(TraceEvent.timestamp, TraceEvent.id)
+            .limit(1)
+        )
+        assert target is not None
+        with TestClient(build_app(db, allow_anonymous=True)) as client:
+            response = client.post('/api/v2/assistant/chat', json={
+                'message': '为什么这条事件失败？',
+                'context': {'page': '/runs', 'run_id': 'task-evidence', 'event_ids': [target.id]},
+            })
+            assert response.status_code == 200, response.text
+            evidence = response.json()['answer']['evidence']
+            assert evidence
+            assert evidence[0]['event_ids'] == [target.id]
+            assert evidence[0]['type'] == 'tool_call'
+
+        grounded = answer_service.answer_question(
+            db,
+            question='为什么这条事件失败？',
+            context={
+                'page': '/runs',
+                'run_id': 'task-evidence',
+                'event_ids': [target.id, 123, '  ', None],
+            },
+            principal='anonymous-demo:testclient',
+            include_private=True,
+        )
+        assert grounded['evidence'][0]['event_ids'] == [target.id]

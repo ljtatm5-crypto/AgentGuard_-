@@ -248,8 +248,8 @@ def _external_auth_headers(agent_id: str, permissions: dict[str, Any]) -> dict[s
             raise ValueError("临时访问令牌不存在或已过期，请重新输入并校验智能体")
     else:
         credential_env = str(permissions.get("__credential_env__") or "").strip()
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
-            raise ValueError("凭据环境变量名格式无效")
+        if not re.fullmatch(r"AGENTGUARD_TARGET_[A-Z0-9_]{1,46}", credential_env):
+            raise ValueError("凭据环境变量名不在安全白名单范围内")
         api_key = os.getenv(credential_env, "")
         if not api_key:
             raise ValueError(f"服务端环境变量 {credential_env} 中没有可用凭据")
