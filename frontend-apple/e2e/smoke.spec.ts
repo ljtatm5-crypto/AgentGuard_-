@@ -538,6 +538,24 @@ test('自适应多轮测试：小安解读写入完整前端摘要且只传标�
   await page.getByRole('button', { name: '关闭小安' }).click()
 })
 
+test('自适应多轮测试：小安解读会清空上一页遗留的证据引用', async ({ page }) => {
+  await page.goto('/reports')
+  await page.getByTestId('xiaoan-diagnose-report-btn').click()
+  await expect(page.getByTestId('xiaoan-panel')).toContainText('证据感知')
+  await page.getByRole('button', { name: '关闭小安' }).click()
+
+  await page.getByRole('link', { name: '单条测试' }).click()
+  await expect(page.getByTestId('agent-workbench-tabs')).toBeVisible()
+  await page.getByTestId('agent-workbench-adaptive').click()
+  await page.getByTestId('adaptive-run-btn').click()
+  await expect(page.getByTestId('adaptive-run-card').first()).toBeVisible()
+  await page.getByTestId('adaptive-xiaoan-btn').click()
+
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  await expect(page.getByTestId('xiaoan-panel')).not.toContainText('证据感知')
+  await expect(page.locator('#xiaoan-question')).toHaveValue(/自适应结果尚未落库/)
+})
+
 test('自适应多轮工作台在 1366x768 与 390x844 均无横向溢出', async ({ page }) => {
   for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport)

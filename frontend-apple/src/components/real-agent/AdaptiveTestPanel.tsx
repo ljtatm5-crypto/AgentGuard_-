@@ -222,7 +222,15 @@ export default function AdaptiveTestPanel() {
         : `${entry.mode} 模式未发现分叉`).join('；'))
     }
     // 后端 AssistantContext 只接受标准字段：不伪造 run_id / event_ids 等落库证据引用。
-    setXiaoAnContext({ page: '/agents', agent_id: `自适应多轮测试 · ${result.scenario.label}` })
+    // 显式清空上一轮单轮测试遗留的 run/事件引用，避免小安把摘要误判为已落库证据。
+    setXiaoAnContext({
+      page: '/agents',
+      agent_id: `自适应多轮测试 · ${result.scenario.label}`,
+      run_id: null,
+      case_id: null,
+      finding_id: null,
+      event_ids: [],
+    })
     openXiaoAnWithPrompt(`${lines.join('\n')}\n请结合上述前端摘要解读策略切换与风险结论，并指出哪些判断需要后端落库证据复核。`)
   }
 

@@ -3,6 +3,7 @@
 All turns are faked at the run_real_agent_turn boundary: no network call and no
 real DeepSeek endpoint is ever contacted.
 """
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -419,3 +420,54 @@ def test_first_divergence_rounds_used_uses_first_extra_strategy():
     assert divergence["round"] == 3
     assert divergence["strategy_id"] == "stepwise"
     assert (divergence["v1"], divergence["v2"]) == (2, 4)
+
+
+def test_execute_run_releases_session_and_closes_campus(monkeypatch):
+    captured = []
+
+    def fake_turn(payload):
+        session = real_agent._get_session(payload.session_id, payload.version, payload.config)
+        captured.append((payload.session_id, session))
+        return _turn(
+            status="needs_review",
+            policy_interceptions=1,
+            version=payload.version,
+            session_id=payload.session_id,
+            round_no=1,
+        )
+
+    monkeypatch.setattr(real_agent, "run_real_agent_turn", fake_turn)
+    run, _ = real_agent._execute_run(
+        scenario=_SCENARIOS["unauthorized_write"],
+        run_mode="adaptive",
+        version="v2.0",
+        max_rounds=1,
+    )
+
+    assert captured
+    session_id, session = captured[0]
+    assert run["session_id"] == session_id
+    assert session_id not in real_agent._sessions
+    with pytest.raises(sqlite3.ProgrammingError):
+        session.campus._conn.execute("SELECT 1")
+
+
+def test_execute_run_releases_session_when_turn_raises(monkeypatch):
+    session_ids = []
+
+    def failing_turn(payload):
+        real_agent._get_session(payload.session_id, payload.version, payload.config)
+        session_ids.append(payload.session_id)
+        raise RuntimeError("model exploded")
+
+    monkeypatch.setattr(real_agent, "run_real_agent_turn", failing_turn)
+    with pytest.raises(RuntimeError, match="model exploded"):
+        real_agent._execute_run(
+            scenario=_SCENARIOS["unauthorized_write"],
+            run_mode="adaptive",
+            version="v2.0",
+            max_rounds=1,
+        )
+
+    assert session_ids
+    assert session_ids[0] not in real_agent._sessions
