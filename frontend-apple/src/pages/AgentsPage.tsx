@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowUpRight, CheckCircle, Play, PlugsConnected, Plus, ShieldCheck, X } from '@phosphor-icons/react'
 import { api, ApiRequestError, USE_MOCK } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
 import { PolicyTag } from '@/components/Tags'
 import { useAsync } from '@/hooks/useAsync'
 import type { Agent } from '@/types/api'
+import RealAgentPage from '@/pages/RealAgentPage'
 
 const sideEffectLabel: Record<string, string> = {
   none: '只读',
@@ -44,6 +45,8 @@ function mergeAgents(initial: Agent[], connected: Agent[]): Agent[] {
 
 export default function AgentsPage() {
   const { state, retry } = useAsync(() => api.listAgents(), [])
+  const [searchParams, setSearchParams] = useSearchParams()
+  const hubTab = searchParams.get('tab') === 'live' ? 'live' : 'overview'
   const [connectOpen, setConnectOpen] = useState(false)
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('local_sandbox')
   const [name, setName] = useState('')
@@ -127,22 +130,33 @@ export default function AgentsPage() {
     <div className="agents-page">
       <header className="page-head agent-page-head">
         <div>
-          <h1>Agent 资产</h1>
-          <p className="page-desc">统一管理不同智能体的版本、知识库、工具与权限；支持对话、RAG、工具调用和工作流 Agent。</p>
+          <span className="eyebrow">AGENT WORKSPACE</span>
+          <h1>Agent 工作台</h1>
+          <p className="page-desc">统一管理智能体资产、权限和工具，并在同一个工作区直接与测试 Agent（校园助手）对话、调用工具、查看证据链和规则判定。</p>
         </div>
-        <button
-          className="btn btn-primary"
-          type="button"
-          onClick={() => { setConnectOpen((value) => !value); setConnectError(null) }}
-          aria-expanded={connectOpen}
-          aria-controls="agent-connect"
-          data-testid="connect-agent-btn"
-        >
-          {connectOpen ? <X size={17} /> : <Plus size={17} weight="bold" />}
-          {connectOpen ? '收起' : '接入测试资产'}
-        </button>
+        <div className="page-head-actions agent-hub-actions">
+          <div className="agent-hub-tabs" role="tablist" aria-label="Agent 页面视图">
+            <button type="button" role="tab" aria-selected={hubTab === 'overview'} className={hubTab === 'overview' ? 'active' : ''} onClick={() => { setSearchParams({}); setConnectError(null) }}>资产总览</button>
+            <button type="button" role="tab" aria-selected={hubTab === 'live'} className={hubTab === 'live' ? 'active' : ''} onClick={() => { setSearchParams({ tab: 'live' }); setConnectOpen(false); setConnectError(null) }}>测试工作台</button>
+          </div>
+          {hubTab === 'overview' && (
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => { setConnectOpen((value) => !value); setConnectError(null) }}
+              aria-expanded={connectOpen}
+              aria-controls="agent-connect"
+              data-testid="connect-agent-btn"
+            >
+              {connectOpen ? <X size={17} /> : <Plus size={17} weight="bold" />}
+              {connectOpen ? '收起' : '接入测试资产'}
+            </button>
+          )}
+        </div>
       </header>
 
+      {hubTab === 'overview' && (
+        <>
       {connectOpen && (
         <section className="panel connect-panel" id="agent-connect" aria-labelledby="connect-title">
           <div className="connect-head">
@@ -417,6 +431,10 @@ export default function AgentsPage() {
           )
         }}
       </AsyncBoundary>
+        </>
+      )}
+
+      {hubTab === 'live' && <RealAgentPage embedded />}
     </div>
   )
 }

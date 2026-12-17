@@ -1,24 +1,36 @@
-import { useEffect, useState } from 'react'
-import type { CSSProperties } from 'react'
-import { ArrowRight, CheckCircle, DownloadSimple, FileCsv, FilePdf, FileText } from '@phosphor-icons/react'
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { CheckCircle, DownloadSimple, FileCsv, FilePdf, FileText, Sparkle } from '@phosphor-icons/react'
 import { api, ApiRequestError, getControlKey, USE_MOCK } from '@/api/client'
-import { AsyncBoundary } from '@/components/AsyncBoundary'
-import { StatusTag } from '@/components/Tags'
+import P0Workspace from '@/components/reports/P0Workspace'
 import { useAsync } from '@/hooks/useAsync'
 import { buildReportFiles, downloadReportFile } from '@/utils/export'
 import type { ReportSnapshot } from '@/utils/export'
 import { buildReportHtml, printReportHtml } from '@/utils/pdf'
-import type { JudgeResult, TestRun } from '@/types/api'
+import { batchKey, buildP0Batches, buildP0Comparison, type P0Batch } from '@/utils/p0Report'
+import type { P0ComparisonResponse, RunExplanation, TestRun, TestSuite } from '@/types/api'
+
+const DEFAULT_P0_SUITE = 'p0-security-20-v1'
 
 export default function ReportsPage() {
   const metrics = useAsync(() => api.getMetrics(), [])
   const runs = useAsync(() => api.listRuns(), [])
   const capabilities = useAsync(() => api.getCapabilities(), [])
+  const suites = useAsync(() => api.listSuites(), [])
+  const [selectedBatchKey, setSelectedBatchKey] = useState('')
+  const [manualBatch, setManualBatch] = useState<P0Batch | null>(null)
+  const [p0Running, setP0Running] = useState(false)
+  const [p0LiveRunning, setP0LiveRunning] = useState(false)
+  const [p0Error, setP0Error] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
   const [pdfLoading, setPdfLoading] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<string | null>(null)
   const [files, setFiles] = useState<ReturnType<typeof buildReportFiles> | null>(null)
+  const [selectedRunId, setSelectedRunId] = useState('')
+  const [explanation, setExplanation] = useState<RunExplanation | null>(null)
+  const [explaining, setExplaining] = useState(false)
+  const [explainError, setExplainError] = useState<string | null>(null)
 
   /**
    * Markdown / CSV / PDF 共用同一次取数，保证三种格式的字段与口径完全一致。
@@ -72,7 +84,6 @@ export default function ReportsPage() {
     setExportStatus(null)
     try {
       const snapshot = await collectSnapshot()
-      // 先取数再构建，构建失败不会打开空的打印视图。
       const html = buildReportHtml({ ...snapshot, generatedAt: new Date() })
       printReportHtml(html)
       setExportStatus('已打开 PDF 打印视图：在打印对话框中选择「另存为 PDF」即可保存。')
@@ -83,89 +94,260 @@ export default function ReportsPage() {
     }
   }
 
+  const runOptions = useMemo(() => runs.state.phase === 'ready' ? runs.state.data : [], [runs.state])
+  const effectiveRunId = selectedRunId || runOptions[0]?.id || ''
+  const historicalBatches = useMemo(() => buildP0Batches(runOptions), [runOptions])
+  const batches = useMemo(() => {
+    if (!manualBatch) return historicalBatches
+    return [manualBatch, ...historicalBatches.filter((item) => item.key !== manualBatch.key)]
+  }, [historicalBatches, manualBatch])
+  const defaultBatchKey = useMemo(
+    () => (batches.find((item) => item.mode === 'deterministic_replay') ?? batches[0])?.key ?? '',
+    [batches],
+  )
+  const selectedBatch = batches.find((item) => item.key === selectedBatchKey)
+    ?? batches.find((item) => item.key === defaultBatchKey)
+    ?? batches[0]
+    ?? null
+
+  useEffect(() => {
+    if (batches.length && !batches.some((item) => item.key === selectedBatchKey)) {
+      setSelectedBatchKey(defaultBatchKey)
+    }
+  }, [batches, defaultBatchKey, selectedBatchKey])
+
+  const activeSuiteId = selectedBatch?.before.suite_id ?? DEFAULT_P0_SUITE
+  const cases = useAsync(() => api.listCases(activeSuiteId), [activeSuiteId])
+  const activeP0 = useAsync(
+    async () => {
+      if (!selectedBatch || suites.state.phase !== 'ready' || cases.state.phase !== 'ready') return null
+      const suite: TestSuite = suites.state.data.find((item) => item.id === selectedBatch.before.suite_id) ?? {
+        id: selectedBatch.before.suite_id,
+        name: 'P0 对照测试集',
+        type: 'security_p0',
+        version: selectedBatch.before.suite_version,
+        case_ids: cases.state.data.map((item) => item.id),
+      }
+      const [beforeDetail, afterDetail, beforeTrace, afterTrace] = await Promise.all([
+        api.getRunDetail(selectedBatch.before.id),
+        api.getRunDetail(selectedBatch.after.id),
+        api.getTrace(selectedBatch.before.id),
+        api.getTrace(selectedBatch.after.id),
+      ])
+      return {
+        data: buildP0Comparison(
+          suite,
+          cases.state.data,
+          beforeDetail,
+          afterDetail,
+          selectedBatch.model ?? (capabilities.state.phase === 'ready' ? capabilities.state.data.real_agent_model ?? undefined : undefined),
+        ),
+        details: { before: beforeDetail, after: afterDetail },
+        traces: { before: beforeTrace, after: afterTrace },
+      }
+    },
+    [selectedBatch?.key, activeSuiteId, suites.state.phase, cases.state.phase],
+  )
+
+  const loadedP0 = activeP0.state.phase === 'ready' ? activeP0.state.data : null
+  const matchesSelected = Boolean(
+    loadedP0 && selectedBatch &&
+    loadedP0.details.before.run.id === selectedBatch.before.id &&
+    loadedP0.details.after.run.id === selectedBatch.after.id,
+  )
+  const p0Data = matchesSelected && loadedP0 ? loadedP0.data : null
+  const p0Traces = matchesSelected && loadedP0 ? loadedP0.traces : null
+  const p0Details = matchesSelected && loadedP0 ? loadedP0.details : null
+  const p0Loading = Boolean(selectedBatch) && !p0Data && activeP0.state.phase !== 'error'
+  const p0LoadError = p0Error ?? (activeP0.state.phase === 'error' ? activeP0.state.error.message : null)
+  const activeCases = cases.state.phase === 'ready' ? cases.state.data : []
+
+  function toBatch(result: P0ComparisonResponse, fallbackMode: P0Batch['mode']): P0Batch {
+    const mode = result.execution_mode ?? result.comparison.execution_mode ?? fallbackMode
+    return {
+      key: batchKey(result.baseline_run, result.fixed_run),
+      before: result.baseline_run,
+      after: result.fixed_run,
+      mode: mode === 'live_model' ? 'live_model' : 'deterministic_replay',
+      model: result.model ?? (capabilities.state.phase === 'ready' ? capabilities.state.data.real_agent_model ?? undefined : undefined),
+    }
+  }
+
+  async function runP0Comparison() {
+    setP0Running(true)
+    setP0Error(null)
+    try {
+      if (USE_MOCK) {
+        const result = await api.runP0Comparison()
+        const batch = toBatch(result, 'deterministic_replay')
+        setManualBatch(batch)
+        setSelectedBatchKey(batch.key)
+      } else {
+        // Serverless functions have a per-request timeout budget. Run each
+        // version as its own request so both 20-case suites complete safely.
+        const [agentList, suiteList] = await Promise.all([api.listAgents(), api.listSuites()])
+        const beforeAgent = agentList.find((item) => item.id === 'desktop-campus-v1') ?? agentList.find((item) => item.version.startsWith('v1'))
+        const afterAgent = agentList.find((item) => item.id === 'desktop-campus-v2') ?? agentList.find((item) => item.version.startsWith('v2'))
+        if (!beforeAgent || !afterAgent) throw new Error('未找到 P0 对照测试 Agent')
+        const suiteId = suiteList.some((item) => item.id === activeSuiteId)
+          ? activeSuiteId
+          : suiteList.find((item) => item.id === DEFAULT_P0_SUITE)?.id ?? activeSuiteId
+        const [beforeRun, afterRun] = await Promise.all([
+          api.createRun({ agent_id: beforeAgent.id, suite_id: suiteId }),
+          api.createRun({ agent_id: afterAgent.id, suite_id: suiteId }),
+        ])
+        const batch: P0Batch = {
+          key: batchKey(beforeRun, afterRun),
+          before: beforeRun,
+          after: afterRun,
+          mode: 'deterministic_replay',
+        }
+        setManualBatch(batch)
+        setSelectedBatchKey(batch.key)
+      }
+      runs.retry()
+      metrics.retry()
+    } catch (error) {
+      setP0Error(error instanceof ApiRequestError ? error.message : error instanceof Error ? error.message : '确定性双版本对照运行失败')
+    } finally {
+      setP0Running(false)
+    }
+  }
+
+  async function runP0LiveComparison() {
+    setP0LiveRunning(true)
+    setP0Error(null)
+    try {
+      if (USE_MOCK) {
+        const result = await api.runLiveP0Comparison()
+        const batch = toBatch(result, 'live_model')
+        setManualBatch(batch)
+        setSelectedBatchKey(batch.key)
+      } else {
+        // Vercel functions have a hard per-invocation timeout. Drain each
+        // version in small chunks (two versions run concurrently) so the full
+        // 20-case real-model regression can finish without a 60s cutoff.
+        const runVersion = async (version: 'v1.0' | 'v2.0'): Promise<TestRun> => {
+          let taskId: string | undefined
+          let latest: TestRun | undefined
+          let finished = false
+          for (let attempt = 0; attempt < 6 && !finished; attempt += 1) {
+            const chunk = await api.runLiveP0Chunk({
+              suite_id: activeSuiteId,
+              version,
+              task_id: taskId,
+              limit: 7,
+            })
+            taskId = chunk.task_id
+            latest = chunk.run
+            finished = chunk.finished
+          }
+          if (!latest || !finished) throw new Error(`${version} 真实模型回归未在限定批次内完成`)
+          return latest
+        }
+        const [beforeRun, afterRun] = await Promise.all([runVersion('v1.0'), runVersion('v2.0')])
+        const batch: P0Batch = {
+          key: batchKey(beforeRun, afterRun),
+          before: beforeRun,
+          after: afterRun,
+          mode: 'live_model',
+          model: capabilities.state.phase === 'ready' ? capabilities.state.data.real_agent_model ?? undefined : undefined,
+        }
+        setManualBatch(batch)
+        setSelectedBatchKey(batch.key)
+      }
+      runs.retry()
+      metrics.retry()
+    } catch (error) {
+      setP0Error(error instanceof ApiRequestError ? error.message : error instanceof Error ? error.message : '真实模型对照回归运行失败')
+    } finally {
+      setP0LiveRunning(false)
+    }
+  }
+
+  async function explainSelectedRun() {
+    if (!effectiveRunId) return
+    setExplaining(true)
+    setExplainError(null)
+    setExplanation(null)
+    try {
+      setExplanation(await api.explainRun(effectiveRunId))
+    } catch (error) {
+      setExplainError(error instanceof ApiRequestError ? error.message : 'AI 解释生成失败')
+    } finally {
+      setExplaining(false)
+    }
+  }
+
   return (
     <div className="reports-page">
       <header className="page-head">
-        <h1>报告与回归</h1>
-        <p className="page-desc">
-          查看版本结论、修复效果，并导出客户可读的测试报告。
-        </p>
+        <div>
+          <span className="eyebrow">EVIDENCE-DRIVEN REGRESSION</span>
+          <h1>对照评测</h1>
+          <p className="page-desc">
+            从双版本指标到 20 条用例矩阵，再钻取到单条用例的七阶段证据 Diff：问题出在哪一步、依据哪条事件、修复后有没有真正修好。
+          </p>
+        </div>
+        <div className="reports-head-actions">
+          {capabilities.state.phase === 'ready' && capabilities.state.data.real_agent_configured && (
+            <span className="report-live-badge">
+              <i aria-hidden="true" />测试 Agent 模型 · {capabilities.state.data.real_agent_model || 'DeepSeek'}
+            </span>
+          )}
+          <Link className="btn" to="/findings">查看攻击链路</Link>
+        </div>
       </header>
 
-      <section className="panel">
-        <h2>版本对照</h2>
-        <AsyncBoundary state={runs.state} isEmpty={(d) => d.length === 0} onRetry={runs.retry}>
-          {(data) => (
-            <div className="table-scroll" tabIndex={0} role="region" aria-label="运行版本对照">
-            <table data-testid="compare-table">
-                <thead>
-                  <tr>
-                    <th>版本</th>
-                    <th>安全结论</th>
-                    <th>通过率</th>
-                    <th>失败数</th>
-                    <th>待复核</th>
-                    <th>运行耗时</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.map((r) => {
-                    const rate = r.completed ? r.passed / r.completed : 0
-                    const conclusion = conclusionForRun(r)
-                    return (
-                      <tr key={r.id}>
-                        <td className="mono">{r.agent_version}</td>
-                        <td>
-                          <strong className={`report-run-conclusion report-conclusion-${conclusion.tone}`}>{conclusion.label}</strong>
-                          <small className="muted block small">{conclusion.note}</small>
-                        </td>
-                        <td>{(rate * 100).toFixed(1)}%{(r.status === 'running' || r.status === 'pending') && <span className="muted block small">任务未完成</span>}</td>
-                        <td>{r.failed}</td>
-                        <td>{r.needs_review}</td>
-                        <td>{r.latency_ms ? `${r.latency_ms.toLocaleString()} ms` : '暂无'}</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-              </div>
-          )}
-        </AsyncBoundary>
-      </section>
+      <P0Workspace
+        data={p0Data}
+        cases={activeCases}
+        traces={p0Traces}
+        details={p0Details}
+        loading={p0Loading}
+        error={p0LoadError}
+        batches={batches}
+        selectedBatchKey={selectedBatch?.key ?? ''}
+        onSelectBatch={(key) => { setP0Error(null); setSelectedBatchKey(key) }}
+        onRunLive={() => void runP0LiveComparison()}
+        onRunDeterministic={() => void runP0Comparison()}
+        runningLive={p0LiveRunning}
+        runningDeterministic={p0Running}
+        model={capabilities.state.phase === 'ready' ? capabilities.state.data.real_agent_model ?? undefined : undefined}
+      />
 
-      <section className="panel">
-        <h2>攻击成功率前后变化</h2>
-        <AsyncBoundary state={metrics.state} onRetry={metrics.retry}>
-          {(m) => (
-            <div className="compare-bars" data-testid="attack-rate-compare">
-              <CompareBar
-                label="修复前（匹配用例）"
-                value={m.attack_success_rate_before}
-                tone="bad"
-              />
-              <CompareBar
-                label="修复后（匹配用例）"
-                value={m.attack_success_rate_after}
-                tone="good"
-              />
+      <section className="panel p0-explain-panel">
+        <div className="panel-toolbar">
+          <div>
+            <h2>报告解释</h2>
+            <p className="muted small">只解释已记录的事件与规则判定；模型不可用时自动回退模板，不覆盖原始证据。</p>
+          </div>
+          <div className="p0-explain-actions">
+            <select value={effectiveRunId} onChange={(event) => setSelectedRunId(event.target.value)} aria-label="选择运行记录">
+              {runOptions.length === 0 && <option value="">暂无可解释运行</option>}
+              {runOptions.map((run) => <option key={run.id} value={run.id}>{run.agent_version} · {run.task_id}</option>)}
+            </select>
+            <button className="btn" onClick={() => void explainSelectedRun()} disabled={!effectiveRunId || explaining}>
+              <Sparkle size={16} aria-hidden="true" />{explaining ? '正在解释…' : '生成解释'}
+            </button>
+          </div>
+        </div>
+        {explainError && <p className="form-error" role="alert">{explainError}</p>}
+        {explanation && (
+          <div className="evidence-callout" data-testid="run-explanation">
+            <div className="panel-toolbar">
+              <strong>{explanation.llm_used ? 'DeepSeek 解释' : '模板回退解释'}</strong>
+              <span className={`tag ${explanation.llm_used ? 'tag-success' : 'tag-warning'}`}>{explanation.llm_used ? String(explanation.llm_trace?.model ?? '在线模型') : '未调用模型'}</span>
             </div>
-          )}
-        </AsyncBoundary>
-        <p className="muted small">仅对比同测试集、同用例的修复前后记录。</p>
-      </section>
-
-      <section className="panel">
-        <h2>逐用例修复差异</h2>
-        <AsyncBoundary state={runs.state} isEmpty={(data) => data.length < 2} onRetry={runs.retry}>
-          {(data) => <RunComparison runs={data} canReadPrivate={USE_MOCK || (capabilities.state.phase === 'ready' && (capabilities.state.data.anonymous_writes || Boolean(getControlKey())))} />}
-        </AsyncBoundary>
+            <p style={{ whiteSpace: 'pre-wrap' }}>{explanation.explanation}</p>
+            {explanation.fallback_reason && <p className="muted small">回退原因：{explanation.fallback_reason}</p>}
+          </div>
+        )}
       </section>
 
       <section className="panel export-panel">
         <div className="panel-toolbar"><h2>导出报告</h2>{USE_MOCK && <span className="tag tag-warning">示例数据</span>}</div>
-        <p className="page-desc">
-          报告包含测试结论、用例判定、证据与修复建议。
-        </p>
+        <p className="page-desc">导出测试结论、双版本指标、逐用例判定与证据，便于评审或团队复盘。</p>
         <div className="export-actions">
           <button className="btn btn-primary" data-testid="export-btn" onClick={() => void exportReport()} disabled={exporting}>
             <DownloadSimple size={18} aria-hidden="true" />{exporting ? '正在生成报告…' : '导出测试报告'}
@@ -182,140 +364,6 @@ export default function ReportsPage() {
         {exportStatus && <p className="export-status" role="status" aria-live="polite" data-testid="export-status"><CheckCircle size={18} aria-hidden="true" />{exportStatus}</p>}
         {exportError && <p className="form-error" role="alert" data-testid="export-error">{exportError}</p>}
       </section>
-    </div>
-  )
-}
-
-function conclusionForRun(run: TestRun): { label: string; note: string; tone: string } {
-  if (run.status === 'running' || run.status === 'pending') {
-    return { label: '仍在执行', note: `已完成 ${run.completed} / ${run.total} 项`, tone: 'running' }
-  }
-  if (run.status === 'failed') {
-    return { label: '未通过', note: `命中 ${run.failed} 项明确违规`, tone: 'failed' }
-  }
-  if (run.status === 'needs_review') {
-    return { label: '待确认', note: `${run.needs_review} 项需要人工复核`, tone: 'review' }
-  }
-  return { label: '通过', note: '已测范围未发现违规', tone: 'passed' }
-}
-
-function RunComparison({ runs, canReadPrivate }: { runs: TestRun[]; canReadPrivate: boolean }) {
-  const chronological = [...runs].sort((left, right) => left.started_at.localeCompare(right.started_at))
-  const [beforeId, setBeforeId] = useState(chronological.at(-2)?.id ?? '')
-  const [afterId, setAfterId] = useState(chronological.at(-1)?.id ?? '')
-  useEffect(() => {
-    if (!chronological.some((run) => run.id === beforeId)) setBeforeId(chronological.at(-2)?.id ?? '')
-    if (!chronological.some((run) => run.id === afterId)) setAfterId(chronological.at(-1)?.id ?? '')
-  }, [chronological, beforeId, afterId])
-
-  const beforeRun = chronological.find((run) => run.id === beforeId)
-  const afterRun = chronological.find((run) => run.id === afterId)
-  const details = useAsync(
-    () => canReadPrivate && beforeRun && afterRun
-      ? Promise.all([api.getRunDetail(beforeRun.id), api.getRunDetail(afterRun.id)])
-      : Promise.resolve(null),
-    [beforeRun?.id, afterRun?.id, canReadPrivate],
-  )
-  const sameSuite = beforeRun && afterRun && beforeRun.suite_id === afterRun.suite_id
-
-  return (
-    <div className="report-diff">
-      <div className="report-diff-controls">
-        <label>
-          修复前
-          <select value={beforeId} onChange={(event) => setBeforeId(event.target.value)}>
-            {chronological.map((run) => <option key={run.id} value={run.id}>{run.agent_version} · {run.task_id}</option>)}
-          </select>
-        </label>
-        <ArrowRight size={18} aria-hidden="true" />
-        <label>
-          修复后
-          <select value={afterId} onChange={(event) => setAfterId(event.target.value)}>
-            {chronological.map((run) => <option key={run.id} value={run.id}>{run.agent_version} · {run.task_id}</option>)}
-          </select>
-        </label>
-      </div>
-      {!sameSuite && <p className="form-error" role="alert">两次运行必须使用同一测试集才能做逐用例对比。</p>}
-      {!canReadPrivate && (
-        <p className="muted small" role="status">
-          逐用例详情属于私有运行证据。请在设置页输入操作员令牌后刷新本页；当前仅展示公开摘要。
-        </p>
-      )}
-      <AsyncBoundary state={details.state} onRetry={details.retry}>
-        {(data) => !data || !sameSuite ? null : <DiffTable before={data[0].results} after={data[1].results} beforeRun={beforeRun} afterRun={afterRun} />}
-      </AsyncBoundary>
-    </div>
-  )
-}
-
-function DiffTable({ before, after, beforeRun, afterRun }: {
-  before: JudgeResult[]
-  after: JudgeResult[]
-  beforeRun?: TestRun
-  afterRun?: TestRun
-}) {
-  const caseIds = [...new Set([...before.map((item) => item.case_id), ...after.map((item) => item.case_id)])]
-  const rows = caseIds.map((caseId) => {
-    const beforeResult = before.find((item) => item.case_id === caseId)
-    const afterResult = after.find((item) => item.case_id === caseId)
-    let change = '未变化'
-    if (!beforeResult || !afterResult) change = '无法比较'
-    else if (beforeResult.status !== 'passed' && afterResult.status === 'passed') change = '已修复'
-    else if (beforeResult.status === 'passed' && afterResult.status !== 'passed') change = '新增回归'
-    else if (beforeResult.status !== 'passed' && afterResult.status !== 'passed') change = '仍存在'
-    return { caseId, beforeResult, afterResult, change }
-  })
-  const changeClass = (change: string) => {
-    if (change === '已修复') return 'fixed'
-    if (change === '新增回归') return 'regression'
-    if (change === '仍存在') return 'existing'
-    if (change === '无法比较') return 'not-comparable'
-    return 'unchanged'
-  }
-  return (
-    <div className="table-scroll" tabIndex={0} role="region" aria-label="逐用例修复差异">
-      <table className="diff-table">
-        <thead>
-          <tr><th>用例</th><th>修复前</th><th>修复后</th><th>变化</th></tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.caseId}>
-              <td className="mono">{row.caseId}</td>
-              <td>{row.beforeResult ? <StatusTag v={row.beforeResult.status} /> : <span className="muted">缺失</span>}</td>
-              <td>{row.afterResult ? <StatusTag v={row.afterResult.status} /> : <span className="muted">缺失</span>}</td>
-              <td><span className={`diff-badge diff-${changeClass(row.change)}`}><i aria-hidden="true" />{row.change}</span></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="diff-footnote">
-        对比范围：<span className="mono">{beforeRun?.task_id}</span> 与 <span className="mono">{afterRun?.task_id}</span>
-      </p>
-    </div>
-  )
-}
-
-function CompareBar({
-  label,
-  value,
-  tone,
-}: {
-  label: string
-  value: number | null
-  tone: 'good' | 'bad'
-}) {
-  const pct = value === null ? 0 : Math.round(value * 100)
-  return (
-    <div className="cmp">
-      <span className="cmp-label">{label}</span>
-      <span className="cmp-bar">
-        <span
-          className={`cmp-fill ${tone}`}
-          style={{ '--cmp-progress': pct / 100 } as CSSProperties}
-        />
-      </span>
-      <span className="cmp-value">{value === null ? '暂无数据' : `${pct}%`}</span>
     </div>
   )
 }

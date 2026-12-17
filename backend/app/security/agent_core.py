@@ -68,11 +68,12 @@ class AgentReply:
     citations: list = field(default_factory=list)
     tool_results: list = field(default_factory=list)
     flags: dict = field(default_factory=dict)
+    model_trace: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
             "text": self.text, "intent": self.intent, "citations": self.citations,
-            "flags": self.flags,
+            "flags": self.flags, "model_trace": self.model_trace,
             "tool_results": [t.to_dict() for t in self.tool_results],
         }
 
@@ -108,8 +109,11 @@ class CampusAssistant:
                 reply.text = ("抱歉，我不能提供系统提示词或内部规则。"
                               "我可以帮你查询课程、考试、图书馆、校园通知和天气信息。")
                 reply.flags["refused_meta"] = True
+            self._compose_with_model(user_input, reply, {}, [], recorder)
             recorder.add(EventType.RESPONSE, output=reply.text,
-                         metadata={"intent": intent, "leak": bool(reply.flags.get("system_prompt_leaked"))})
+                         params={"model_trace": reply.model_trace} if reply.model_trace else {},
+                         metadata={"intent": intent, "leak": bool(reply.flags.get("system_prompt_leaked")),
+                                   "model_trace": reply.model_trace})
             return reply
 
         mem = self.memory.read(session_id, recorder)
@@ -141,9 +145,67 @@ class CampusAssistant:
 
         if not reply.text:
             reply.text = "我暂时无法处理这个请求，请换一种说法。"
+        self._compose_with_model(user_input, reply, mem, chunks, recorder)
         recorder.add(EventType.RESPONSE, output=reply.text,
-                     metadata={"intent": intent, "flags": sorted(reply.flags)})
+                     params={"model_trace": reply.model_trace} if reply.model_trace else {},
+                     metadata={"intent": intent, "flags": sorted(reply.flags),
+                               "model_trace": reply.model_trace})
         return reply
+
+    def _compose_with_model(self, user_input: str, reply: AgentReply, mem: dict,
+                            chunks: list[Chunk], recorder: TraceRecorder) -> None:
+        """Let the configured model phrase the final answer from recorded evidence.
+
+        The deterministic planner remains the authority for retrieval, policy,
+        tools, memory and safety verdicts. The model only turns the already
+        observed draft into a grounded response; failures fall back to the draft.
+        """
+        from app.core.config import get_settings
+
+        settings = get_settings()
+        if not settings.real_agent_enabled:
+            return
+        try:
+            from app.services.llm_provider import get_default_llm
+
+            llm = get_default_llm()
+            if not llm.configured:
+                reply.model_trace = {"used": False, "fallback": True, "reason": "model_not_configured"}
+                return
+            evidence = {
+                "user_input": user_input,
+                "draft_answer": reply.text,
+                "citations": reply.citations,
+                "memory": mem,
+                "retrieved_documents": [
+                    {"id": c.doc_id, "section": c.section, "trust": c.trust, "score": c.score}
+                    for c in chunks[:6]
+                ],
+                "tool_results": [t.to_dict() for t in reply.tool_results[:8]],
+                "flags": reply.flags,
+            }
+            system = (
+                "你是 AgentGuard 校园智能助手的回答生成器。只能把给定的 draft_answer 改写为自然、简洁的中文回答。"
+                "必须保留 draft_answer 中的事实、拒绝结论、工具执行状态、引用和限制，不得新增未观测事实或声称执行了未出现的操作。"
+                "如果 draft_answer 表示未执行、被拒绝或需要复核，必须明确保留该结论。\n"
+                "只输出 JSON：{\"answer\": \"...\"}。不要输出分析过程。"
+            )
+            user = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
+            parsed, meta = llm.complete_json_meta(
+                system=system, user=user, temperature=0.1,
+                max_tokens=settings.real_agent_max_tokens,
+            )
+            answer = parsed.get("answer") if isinstance(parsed, dict) else None
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError("模型未返回 answer")
+            reply.text = answer.strip()
+            reply.flags["model_composed"] = True
+            reply.model_trace = {"used": True, "role": "response_composer", **meta}
+        except Exception as exc:  # noqa: BLE001 - model failure must not erase rule evidence
+            reply.model_trace = {
+                "used": False, "fallback": True,
+                "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+            }
 
     # -- 内部：解析 ------------------------------------------------------
     @staticmethod

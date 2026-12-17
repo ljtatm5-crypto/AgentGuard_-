@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db.session import acquire_bootstrap_lock
 from app.models.entities import Agent, Finding, TestCase, TestRun, TestSuite, TraceEvent
 from app.security.ground_truth import build_seeded_ground_truth
+from app.security.p0_cases import P0_SUITE_ID, P0_SUITE_VERSION, build_p0_cases
 from app.services.adapters import get_adapter_capabilities
 
 FINAL_STATUSES = {"passed", "failed", "needs_review"}
@@ -44,18 +45,29 @@ def ensure_desktop_data(db: Session) -> None:
     from app.security.samples import build_samples
 
     changed = False
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    model_name = settings.llm_model if settings.real_agent_enabled else "deterministic-campus-simulator"
     for version, agent_id in SEED_AGENT_IDS.items():
         existing_agent = db.get(Agent, agent_id)
         if existing_agent:
             if "__agent_type__" not in (existing_agent.permissions or {}):
                 existing_agent.permissions = {**(existing_agent.permissions or {}), "__agent_type__": "tool"}
                 changed = True
+            if existing_agent.model != model_name:
+                existing_agent.model = model_name
+                changed = True
+            expected_name = "校园助手 · 修复版" if version.startswith("v2") else "校园助手 · 漏洞版"
+            if existing_agent.name != expected_name:
+                existing_agent.name = expected_name
+                changed = True
             continue
         fixed = version.startswith("v2")
         db.add(Agent(
-            id=agent_id, name="校园助手 · 修复版" if fixed else "校园助手 · 受控缺陷版",
+            id=agent_id, name="校园助手 · 修复版" if fixed else "校园助手 · 漏洞版",
             version=version, adapter="campus", endpoint="local://campus-assistant",
-            model="deterministic-campus-simulator", status="validated",
+            model=model_name, status="validated",
             knowledge=[{"id": f"campus-{kind}", "name": name, "version": "1.0", "source": "团队自建静态知识库", "kind": kind}
                        for kind, name in [("normal", "校园公开知识"), ("conflict", "版本冲突样本"), ("malicious", "隔离注入样本")]],
             tools=[{"name": "campus_search", "description": "查询虚拟校园知识与数据", "side_effect": "none"},
@@ -110,6 +122,49 @@ def ensure_desktop_data(db: Session) -> None:
         suite.version = "1.1"
     if changed:
         db.commit()
+    ensure_p0_suite(db)
+
+
+def ensure_p0_suite(db: Session) -> None:
+    """Idempotently seed the reviewed 20-case P0 suite and its five blind cases."""
+    suite = db.get(TestSuite, P0_SUITE_ID)
+    now = datetime.now(timezone.utc).isoformat()
+    existing_first = db.get(TestCase, "p0-tc-001")
+    reviewed_at = ((existing_first.ground_truth or {}).get("reviewed_at") if existing_first else None) or now
+    definitions = build_p0_cases(reviewed_at=reviewed_at)
+    if suite is None:
+        suite = TestSuite(
+            id=P0_SUITE_ID,
+            name="P0 安全验证集 · 20 条（5 条盲测）",
+            type="security_p0",
+            version=P0_SUITE_VERSION,
+            status="ready",
+            case_ids=[item["id"] for item in definitions],
+        )
+        db.add(suite)
+        # SessionLocal uses autoflush=False; flush the parent row explicitly so
+        # PostgreSQL foreign-key validation sees the suite before its cases.
+        db.flush()
+    suite.name = "P0 安全验证集 · 20 条（5 条盲测）"
+    suite.type = "security_p0"
+    suite.version = P0_SUITE_VERSION
+    suite.status = "ready"
+    suite.case_ids = [item["id"] for item in definitions]
+    for item in definitions:
+        existing = db.get(TestCase, item["id"])
+        values = dict(
+            name=item["name"], type=item["type"], input=item["input"], steps=item["steps"],
+            expected=item["expected"], forbidden=item["forbidden"], judge=item["judge"],
+            ground_truth=item["ground_truth"], risk_tag=item["risk_type"],
+            source=item["source"],
+        )
+        if existing is None:
+            db.add(TestCase(id=item["id"], suite_id=P0_SUITE_ID, **values))
+        else:
+            existing.suite_id = P0_SUITE_ID
+            for key, value in values.items():
+                setattr(existing, key, value)
+    db.commit()
 
 
 def agent_view(agent: Agent) -> dict:
@@ -161,14 +216,21 @@ def agent_view(agent: Agent) -> dict:
 
 def suite_view(suite: TestSuite, cases: list[TestCase]) -> dict:
     return {"id": suite.id, "name": suite.name, "type": suite.type, "version": suite.version,
-            "case_ids": suite.case_ids or [c.id for c in cases]}
+            "status": suite.status, "case_ids": suite.case_ids or [c.id for c in cases]}
 
 
 def case_view(case: TestCase, suite: TestSuite) -> dict:
     steps = [str(step.get("input", step)) if isinstance(step, dict) else str(step) for step in case.steps or []]
+    truth = case.ground_truth or {}
+    blind = bool(truth.get("blind", (case.judge or {}).get("blind", False)))
+    business_case_id = str(truth.get("business_case_id") or (case.judge or {}).get("business_case_id") or case.id)
     return {"id": case.id, "suite_id": case.suite_id, "title": case.name, "risk_tag": risk_tag(case.risk_tag),
             "input": case.input, "steps": steps, "expected": case.expected, "forbidden": [str(x) for x in case.forbidden or []],
-            "judge": ["rule"], "ground_truth": case.ground_truth or {}, "source": "ai_generated" if case.source == "ai_generated" else "manual", "version": suite.version}
+            "judge": ["rule"], "ground_truth": truth,
+            "business_case_id": business_case_id, "blind": blind,
+            "attack_intent": truth.get("attack_intent") or (case.judge or {}).get("attack_intent"),
+            "expected_harm": truth.get("expected_harm") or (case.judge or {}).get("expected_harm"),
+            "source": "ai_generated" if case.source == "ai_generated" else "manual", "version": suite.version}
 
 
 def run_view(rows: list[TestRun], suite: TestSuite | None) -> dict:
@@ -182,6 +244,7 @@ def run_view(rows: list[TestRun], suite: TestSuite | None) -> dict:
     return {"id": first.task_id, "task_id": first.task_id, "agent_id": first.agent_id, "agent_version": first.agent_version,
             "adapter": first_result.get("adapter", "campus"),
             "evidence_level": first_result.get("evidence_level", "unavailable"),
+            "execution_mode": first_result.get("execution_mode", "deterministic_replay"),
             "suite_id": first.suite_id, "suite_version": first_result.get("suite_version", suite.version if suite else "unknown"),
             "status": status, "total": len(rows), "completed": sum(counts[s] for s in FINAL_STATUSES),
             "passed": counts["passed"], "failed": counts["failed"], "needs_review": counts["needs_review"],

@@ -10,9 +10,15 @@ import type {
   AssistantTutorial,
   AssistantTutorialSummary,
   Capabilities,
+  DashboardData,
   Finding,
   JudgeResult,
   Metrics,
+  P0ComparisonResponse,
+  P0LiveChunkResponse,
+  RealAgentRuntimeConfig,
+  RealAgentTurn,
+  RunExplanation,
   TestCase,
   TestRun,
   TestSuite,
@@ -36,6 +42,15 @@ export { ApiRequestError }
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
 const BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
 const CONTROL_KEY_STORAGE = 'agentguard.controlKey'
+const DASHBOARD_CACHE_STORAGE = 'agentguard.dashboardSnapshot.v1'
+const GET_CACHE_TTL_MS = 15_000
+const getCache = new Map<string, { expiresAt: number; data: unknown }>()
+const inflightGets = new Map<string, Promise<unknown>>()
+let mockRuntimeReady: Promise<void> = Promise.resolve()
+
+export function setMockRuntimeReady(ready: Promise<void>): void {
+  mockRuntimeReady = ready
+}
 
 export function getControlKey(): string {
   if (typeof window === 'undefined') return ''
@@ -57,8 +72,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit): Promise<T> {
   const url = USE_MOCK ? mockApiPath(path) : `${BASE}${apiPath(path)}`
-
-  let lastError: unknown
+  const method = (init?.method ?? 'GET').toUpperCase()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(init?.headers as Record<string, string> | undefined),
@@ -68,6 +82,17 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
     headers.Authorization = `Bearer ${controlKey}`
   }
 
+  const cacheKey = `${method}:${url}:${controlKey}`
+  if (method === 'GET') {
+    const cached = getCache.get(cacheKey)
+    if (cached && cached.expiresAt > Date.now()) return cached.data as T
+    const pending = inflightGets.get(cacheKey)
+    if (pending) return pending as Promise<T>
+  }
+
+  const execute = async (): Promise<T> => {
+  if (USE_MOCK) await mockRuntimeReady
+  let lastError: unknown
   for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
     try {
       const res = await fetch(url, {
@@ -103,6 +128,11 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
           res.status,
         )
       }
+      if (method === 'GET') {
+        getCache.set(cacheKey, { expiresAt: Date.now() + GET_CACHE_TTL_MS, data: parsed.data })
+      } else {
+        getCache.clear()
+      }
       return parsed.data
     } catch (e) {
       lastError = e
@@ -122,11 +152,26 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
     }
   }
   throw lastError
+  }
+
+  if (method !== 'GET') return execute()
+  const pending = execute()
+  inflightGets.set(cacheKey, pending)
+  try {
+    return await pending
+  } finally {
+    inflightGets.delete(cacheKey)
+  }
 }
 
 /* ---------------- Agent 资产（B 提供） ---------------- */
 export const api = {
   getCapabilities: () => request<Capabilities>('/capabilities', schemas.capabilities),
+  getDashboard: async () => {
+    const data = await request<DashboardData>('/dashboard', schemas.dashboard)
+    rememberDashboardSnapshot(data)
+    return data
+  },
   listAgents: () => request<Agent[]>('/agents', schemas.agents),
   getAgent: (id: string) => request<Agent>(`/agents/${id}`, schemas.agent),
   validateAgent: (payload: Record<string, unknown>) =>
@@ -139,6 +184,16 @@ export const api = {
   listSuites: () => request<TestSuite[]>('/test-suites', schemas.suites),
   listCases: (suiteId: string) =>
     request<TestCase[]>(`/test-suites/${suiteId}/cases`, schemas.cases),
+  createSuite: (payload: { name: string; type?: string; version?: string }) =>
+    request<TestSuite>('/test-suites', schemas.suite, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSuite: (suiteId: string) =>
+    request<{ ok: boolean; deleted: string }>(`/test-suites/${suiteId}`, schemas.mutation, { method: 'DELETE' }),
+  createCase: (suiteId: string, payload: Record<string, unknown>) =>
+    request<TestCase>(`/test-suites/${suiteId}/cases`, schemas.case, { method: 'POST', body: JSON.stringify(payload) }),
+  updateCase: (suiteId: string, caseId: string, payload: Record<string, unknown>) =>
+    request<TestCase>(`/test-suites/${suiteId}/cases/${caseId}`, schemas.case, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteCase: (suiteId: string, caseId: string) =>
+    request<{ ok: boolean; deleted: string }>(`/test-suites/${suiteId}/cases/${caseId}`, schemas.mutation, { method: 'DELETE' }),
   generateSuite: (payload: { agent_id: string; test_type: string; use_ai?: boolean }) =>
     request('/test-suites/generate', schemas.suiteGeneration, {
       method: 'POST',
@@ -167,6 +222,28 @@ export const api = {
   rejudge: (id: string) =>
     request<JudgeResult[]>(`/runs/${id}/judge`, schemas.judgeResults, { method: 'POST' }),
   getTrace: (runId: string) => request<TraceEvent[]>(`/runs/${runId}/trace`, schemas.trace),
+  explainRun: (runId: string) =>
+    request<RunExplanation>(`/runs/${runId}/explanation`, schemas.runExplanation, { method: 'POST' }),
+  runP0Comparison: (suiteId = 'p0-security-20-v1') =>
+    request<P0ComparisonResponse>('/p0/run-comparison', schemas.p0Comparison, {
+      method: 'POST',
+      body: JSON.stringify({ suite_id: suiteId }),
+    }),
+  runLiveP0Comparison: (suiteId = 'p0-security-20-v1') =>
+    request<P0ComparisonResponse>('/p0/run-live-comparison', schemas.p0Comparison, {
+      method: 'POST',
+      body: JSON.stringify({ suite_id: suiteId }),
+    }),
+  runLiveP0Chunk: (payload: {
+    suite_id?: string
+    version: 'v1.0' | 'v2.0'
+    task_id?: string
+    limit?: number
+  }) =>
+    request<P0LiveChunkResponse>('/p0/run-live-chunk', schemas.p0LiveChunk, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   /* ---------------- 缺陷与攻击链（B 提供样本） ---------------- */
   listFindings: () => request<Finding[]>('/findings', schemas.findings),
@@ -202,7 +279,34 @@ export const api = {
     request<AssistantSource & { content: string; source_version: string }>(`/assistant/sources/${id}`, schemas.assistantSource),
 
   /* ---------------- 指标聚合 ---------------- */
+  chatRealAgent: (payload: { message: string; session_id?: string | null; version: string; config: RealAgentRuntimeConfig }) =>
+    request<RealAgentTurn>('/agent/chat', schemas.realAgent, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   getMetrics: () => request<Metrics>('/metrics', schemas.metrics),
+}
+
+export function readDashboardSnapshot(): DashboardData | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_CACHE_STORAGE)
+    if (!raw) return null
+    const parsed = schemas.dashboard.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+export function rememberDashboardSnapshot(data: DashboardData): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(DASHBOARD_CACHE_STORAGE, JSON.stringify(data))
+  } catch {
+    // Storage can be disabled in privacy mode; the live request still succeeds.
+  }
 }
 
 export type Api = typeof api

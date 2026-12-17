@@ -13,19 +13,26 @@ import {
   Timer,
   WarningCircle,
 } from '@phosphor-icons/react'
-import { api } from '@/api/client'
+import { api, readDashboardSnapshot } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
 import { SeverityTag, StatusTag } from '@/components/Tags'
 import { MotionSurface, CountUp } from '@/components/MotionSurface'
 import { useAsync } from '@/hooks/useAsync'
+import type { AsyncState } from '@/hooks/useAsync'
 import { SEVERITY_ORDER } from '@/types/enums'
 import type { Severity } from '@/types/enums'
+import type { DashboardData } from '@/types/api'
+
+function selectState<T>(state: AsyncState<DashboardData>, select: (data: DashboardData) => T): AsyncState<T> {
+  return state.phase === 'ready' ? { phase: 'ready', data: select(state.data) } : state
+}
 
 export default function DashboardPage() {
-  const runs = useAsync(() => api.listRuns(), [])
-  const findings = useAsync(() => api.listFindings(), [])
-  const metrics = useAsync(() => api.getMetrics(), [])
-  const agents = useAsync(() => api.listAgents(), [])
+  const dashboard = useAsync(() => api.getDashboard(), [], readDashboardSnapshot())
+  const runs = { state: selectState(dashboard.state, (data) => data.runs), retry: dashboard.retry }
+  const findings = { state: selectState(dashboard.state, (data) => data.findings), retry: dashboard.retry }
+  const metrics = { state: selectState(dashboard.state, (data) => data.metrics), retry: dashboard.retry }
+  const agents = { state: selectState(dashboard.state, (data) => data.agents), retry: dashboard.retry }
   const reduce = useReducedMotion()
   const currentAgent = agents.state.phase === 'ready' ? agents.state.data[0] : null
   return <div className="dashboard-page">
@@ -56,6 +63,7 @@ export default function DashboardPage() {
               <span><small>智能体类型</small><strong>{currentAgent?.agent_type === 'rag' ? 'RAG 知识库' : currentAgent?.agent_type === 'tool' ? '工具调用' : currentAgent?.agent_type === 'workflow' ? '工作流' : currentAgent ? '对话型' : '多类型'}</strong></span>
               <span><small>规则判定</small><strong>{ruleRate.toFixed(0)}%</strong></span>
               <span><small>测试范围</small><strong>安全与行为</strong></span>
+              <span><small>执行模型</small><strong>{currentAgent?.model || '规则模拟器'}</strong></span>
             </div>
             <div className="command-context-actions">
               <Link to="/agents" className="text-link">管理 Agent 资产 <ArrowRight size={16} /></Link>
@@ -99,11 +107,17 @@ export default function DashboardPage() {
               <div className="trace-track">
                 <span className="trace-node"><small>01</small><b>输入</b><em>问题与上下文</em></span>
                 <i className="trace-link" />
-                <span className="trace-node"><small>02</small><b>策略</b><em>固定规则先行</em></span>
+                <span className="trace-node"><small>02</small><b>检索</b><em>来源与片段</em></span>
                 <i className="trace-link" />
-                <span className="trace-node"><small>03</small><b>工具</b><em>调用与权限</em></span>
+                <span className="trace-node"><small>03</small><b>策略</b><em>规则与权限</em></span>
                 <i className="trace-link" />
-                <span className="trace-node trace-verdict"><small>04</small><b>判定</b><em>证据与结论</em></span>
+                <span className="trace-node"><small>04</small><b>工具</b><em>调用与结果</em></span>
+                <i className="trace-link" />
+                <span className="trace-node"><small>05</small><b>记忆</b><em>读写与来源</em></span>
+                <i className="trace-link" />
+                <span className="trace-node"><small>06</small><b>响应</b><em>模型输出</em></span>
+                <i className="trace-link" />
+                <span className="trace-node trace-verdict"><small>07</small><b>判定</b><em>证据与结论</em></span>
               </div>
             </div>
             <div className="evidence-preview-foot">
@@ -116,7 +130,7 @@ export default function DashboardPage() {
           <StatCard label="累计测试用例" value={m.total_cases} hint={`已完成 ${m.completed_cases} 项`} icon={<Stack size={21} weight="duotone" />} delay={.04} />
           <StatCard label="已通过用例" value={m.passed_cases} hint={`${m.failed_cases} 项失败，${m.needs_review_cases} 项待复核`} icon={<Checks size={21} weight="duotone" />} delay={.09} />
           <StatCard label="规则判定占比" value={ruleRate} suffix="%" hint={`规则 ${m.rule_judged_cases} 项，语义补充 ${m.semantic_judged_cases} 项`} icon={<SlidersHorizontal size={21} weight="duotone" />} delay={.14} />
-          <StatCard label="平均执行延迟" value={m.avg_latency_ms / 1000} decimals={2} suffix="s" hint={`来自 ${m.computed_from_run_ids.length} 次运行`} icon={<Timer size={21} weight="duotone" />} delay={.19} />
+          <StatCard label="平均执行延迟" value={m.avg_latency_ms < 1000 ? m.avg_latency_ms : m.avg_latency_ms / 1000} decimals={m.avg_latency_ms < 1000 ? 0 : 2} suffix={m.avg_latency_ms < 1000 ? "ms" : "s"} hint={`来自 ${m.computed_from_run_ids.length} 次运行`} icon={<Timer size={21} weight="duotone" />} delay={.19} />
         </section>
       </>
     }}</AsyncBoundary>

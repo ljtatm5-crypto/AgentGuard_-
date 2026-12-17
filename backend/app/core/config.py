@@ -1,6 +1,11 @@
 from functools import lru_cache
+from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Load local .env values before model providers read named credential env vars.
+load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 
 class Settings(BaseSettings):
@@ -14,7 +19,14 @@ class Settings(BaseSettings):
     llm_chat_url: str = ""
     llm_model: str = ""
     llm_api_key_env: str = ""
+    llm_allowed_hosts: str = "api.deepseek.com"
+    llm_timeout_seconds: float = 60.0
+    llm_max_tokens: int = 1800
+    llm_temperature: float = 0.0
     llm_prompt_version: str = "judge-v1"
+    real_agent_enabled: bool = False
+    real_agent_max_tokens: int = 700
+    semantic_judge_enabled: bool = True
     # Public reads stay available, while every mutating request is denied by
     # default unless an operator token is supplied. Local test/demo runs can
     # opt into anonymous writes explicitly.
@@ -23,7 +35,9 @@ class Settings(BaseSettings):
     write_rate_limit_per_minute: int = 30
     max_request_bytes: int = 1_048_576
     max_cases_per_run: int = 40
-    run_batch_size: int = 5
+    # One production commit per run avoids six Neon round-trips for a 26-case
+    # suite; pending rows are still persisted before execution starts.
+    run_batch_size: int = 40
     remote_request_timeout_seconds: float = 30.0
     audit_log_enabled: bool = True
     db_auto_create: bool = True
@@ -36,9 +50,12 @@ class Settings(BaseSettings):
     xiaoan_llm_url: str = ""
     xiaoan_llm_model: str = ""
     xiaoan_llm_api_key_env: str = ""
+    xiaoan_llm_allowed_hosts: str = ""
+    xiaoan_llm_json_mode: bool = True
     xiaoan_embedding_url: str = ""
     xiaoan_embedding_model: str = ""
     xiaoan_embedding_api_key_env: str = ""
+    xiaoan_embedding_allowed_hosts: str = ""
     xiaoan_embedding_dimensions: int = 256
     xiaoan_max_context_chars: int = 12000
     xiaoan_rate_limit_per_minute: int = 20
@@ -57,6 +74,18 @@ class Settings(BaseSettings):
     @property
     def allowed_target_host_list(self) -> list[str]:
         return [item.strip().lower() for item in self.allowed_target_hosts.split(",") if item.strip()]
+
+    @property
+    def llm_allowed_host_list(self) -> list[str]:
+        return [item.strip().lower() for item in self.llm_allowed_hosts.split(",") if item.strip()]
+
+    @property
+    def xiaoan_llm_allowed_host_list(self) -> list[str]:
+        return [item.strip().lower() for item in self.xiaoan_llm_allowed_hosts.split(",") if item.strip()]
+
+    @property
+    def xiaoan_embedding_allowed_host_list(self) -> list[str]:
+        return [item.strip().lower() for item in self.xiaoan_embedding_allowed_hosts.split(",") if item.strip()]
 
 
 @lru_cache

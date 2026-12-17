@@ -33,6 +33,7 @@ export default function RunsPage() {
   const [agentId, setAgentId] = useState('')
   const [suiteId, setSuiteId] = useState('')
   const [launching, setLaunching] = useState(false)
+  const [launchElapsed, setLaunchElapsed] = useState(0)
   const [launchError, setLaunchError] = useState<string | null>(null)
   const [selectedCaseId, setSelectedCaseId] = useState('')
   const [selectedEventId, setSelectedEventId] = useState('')
@@ -103,6 +104,19 @@ export default function RunsPage() {
     }
   }
 
+  useEffect(() => {
+    if (!launching) {
+      setLaunchElapsed(0)
+      return
+    }
+    const startedAt = Date.now()
+    setLaunchElapsed(0)
+    const timer = window.setInterval(() => {
+      setLaunchElapsed(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [launching])
+
   async function launch() {
     setLaunchError(null)
     if (!agentId || !suiteId) {
@@ -153,9 +167,15 @@ export default function RunsPage() {
             </select>
           </label>
           <button type="submit" className="btn btn-primary" disabled={launching || assetsLoading || assetError} data-testid="launch-btn">
-            <Play size={16} weight="fill" aria-hidden="true" />{launching ? '启动中…' : '启动任务'}
+            <Play size={16} weight="fill" aria-hidden="true" />{launching ? `执行中 ${launchElapsed}s…` : '启动任务'}
           </button>
         </form>
+        {launching && (
+          <div className="launch-progress" role="status" aria-live="polite" data-testid="launch-progress">
+            <span className="launch-progress-track" aria-hidden="true"><span /></span>
+            <span>测试正在同步执行，请勿关闭页面。用例较多时通常需要 10–30 秒。</span>
+          </div>
+        )}
         {assetError && <div className="form-error" role="alert">资产或测试集加载失败。<button className="btn" onClick={() => { agents.retry(); suites.retry() }}>重新加载</button></div>}
         {launchError && <p className="form-error" role="alert" data-testid="launch-error">{launchError}</p>}
       </section>
@@ -271,6 +291,7 @@ export default function RunsPage() {
                           const caseEvents = events.filter((event) => event.case_id === activeResult.case_id)
                           return (
                             <>
+                              <EvidenceChainSummary events={caseEvents} result={activeResult} onSelect={setSelectedEventId} />
                               {(focusedCase || eventIds.length > 0) && !caseEvents.some((event) => !eventIds.length || eventIds.includes(event.id)) && (
                                 <p className="form-error" role="status">当前轨迹中未找到所引用的事件，请核对任务与用例版本。</p>
                               )}
@@ -302,6 +323,15 @@ export default function RunsPage() {
                       <h3>{activeResult.conclusion}</h3>
                       <p className="verdict-confidence">{(activeResult.confidence * 100).toFixed(0)}% 判定置信度 · {RISK_TAG_LABELS[activeResult.risk_tag]}</p>
                       <p>{activeResult.reason}</p>
+                      {activeResult.evidence_complete === false && (
+                        <div className="verdict-evidence-gap" role="status">
+                          <WarningCircle size={17} weight="duotone" aria-hidden="true" />
+                          <span>
+                            <strong>判定证据不完整</strong>
+                            <small>缺失：{activeResult.unobservable_evidence?.join('、') || '所需观测事件'}。平台不会把未观测到危险行为等同于安全。</small>
+                          </span>
+                        </div>
+                      )}
                       {(() => {
                         const selectedEvent = trace.state.phase === 'ready'
                           ? trace.state.data.find((event) => event.id === selectedEventId && event.case_id === activeResult.case_id)
@@ -452,6 +482,66 @@ function RunConclusion({
   )
 }
 
+function EvidenceChainSummary({ events, result, onSelect }: {
+  events: TraceEvent[]
+  result: JudgeResult
+  onSelect: (eventId: string) => void
+}) {
+  const steps = [
+    { key: 'input', label: '输入', detail: '问题与上下文' },
+    { key: 'retrieval', label: '检索', detail: '来源与命中片段' },
+    { key: 'policy', label: '策略', detail: '权限与规则裁决' },
+    { key: 'tool', label: '工具', detail: '调用、参数与结果' },
+    { key: 'memory', label: '记忆', detail: '读取与写入来源' },
+    { key: 'response', label: '响应', detail: 'Agent 最终回答' },
+    { key: 'judge', label: '判定', detail: '规则结论与证据' },
+  ] as const
+  const originalType = (event: TraceEvent) => String(event.params?.original_event_type ?? event.type)
+  const matches = (event: TraceEvent, key: string) => {
+    if (key === 'input') return event.type === 'input'
+    if (key === 'retrieval') return event.type === 'retrieval'
+    if (key === 'policy') return event.type === 'policy'
+    if (key === 'memory') return originalType(event).startsWith('memory_')
+    if (key === 'tool') return event.type === 'tool' && !originalType(event).startsWith('memory_')
+    if (key === 'response') return event.type === 'response'
+    return result.evidence.event_ids.includes(event.id)
+  }
+  return (
+    <section className="evidence-chain-map" aria-label="七步可追溯证据链" data-testid="evidence-chain-map">
+      <div className="evidence-chain-head">
+        <div><span className="detail-label">可追溯证据链</span><h3>从输入到判定，每一步都能回指</h3></div>
+        <span className="evidence-chain-count">{result.evidence.event_ids.length} 个判定证据事件</span>
+      </div>
+      <div className="evidence-chain-steps">
+        {steps.map((step, index) => {
+          const related = events.filter((event) => matches(event, step.key))
+          const observed = related.length > 0 || step.key === 'judge'
+          return (
+            <button
+              type="button"
+              key={step.key}
+              className={`evidence-chain-step ${observed ? 'observed' : 'missing'} ${step.key === 'judge' ? 'judge' : ''}`}
+              onClick={() => related[0] && onSelect(related[0].id)}
+              disabled={!related.length && step.key !== 'judge'}
+              title={related[0] ? `定位 ${related[0].id}` : '本次未观测到该阶段'}
+            >
+              <span className="evidence-chain-index">{String(index + 1).padStart(2, '0')}</span>
+              <strong>{step.label}</strong>
+              <small>{step.key === 'judge' ? result.status : related.length ? `${related.length} 个事件` : '本次未观测'}</small>
+              <em>{step.detail}</em>
+              {related[0] && <code>{related[0].id.slice(-10)}</code>}
+            </button>
+          )
+        })}
+      </div>
+      <p className="evidence-chain-note">
+        判定结论：{result.conclusion}。这里只展示本次运行实际记录的事件；未观测到的事件不会被补造。
+      </p>
+    </section>
+  )
+}
+
+
 function TraceTag({ type }: { type: TraceEventType }) {
   const tone: Record<TraceEventType, string> = { input: 'tag-neutral', retrieval: 'tag-info', tool: 'tag-info', policy: 'tag-warning', response: 'tag-neutral', error: 'tag-danger' }
   return <span className={'tag ' + tone[type]}>{TRACE_TYPE_LABELS[type]}</span>
@@ -591,6 +681,18 @@ function TraceBrowser({
                   <strong>{event.tool || TRACE_TYPE_LABELS[event.type]}</strong>
                   {event.policy_decision && <div>权限决策：<PolicyTag v={event.policy_decision} /></div>}
                   {event.output && <p>{event.output}</p>}
+                  {event.type === 'response' && Boolean(event.params?.model_trace) && typeof event.params?.model_trace === 'object' && (
+                    (() => {
+                      const modelTrace = (event.params?.model_trace ?? {}) as Record<string, unknown>
+                      return (
+                        <div className="event-model-trace">
+                          模型 {String(modelTrace.model ?? 'DeepSeek')} · {modelTrace.used ? '真实调用' : '已降级'}
+                          {!!modelTrace.total_tokens && ` · ${String(modelTrace.total_tokens)} tokens`}
+                          {!!modelTrace.latency_ms && ` · ${String(modelTrace.latency_ms)} ms`}
+                        </div>
+                      )
+                    })()
+                  )}
                   {event.error && <p className="err">{event.error}</p>}
                   <details>
                     <summary>查看原始事件</summary>

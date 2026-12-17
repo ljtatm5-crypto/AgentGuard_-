@@ -4,14 +4,71 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="AgentGuard 智测盾：面向 AI 智能体的规则优先测试、安全边界校验与可追溯行为审计平台。" />
-    <meta name="theme-color" content="#eef1f6" />
+    <meta name="theme-color" content="#07111d" />
     <meta property="og:title" content="AgentGuard 智测盾" />
     <meta property="og:description" content="每一次测试，都有据可循。" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
     <title>AgentGuard 智测盾</title>
+    <style>
+      html, body { min-height: 100%; margin: 0; }
+      body { background: #07111d; }
+      .boot-shell {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: flex-start;
+        gap: 28px;
+        overflow: hidden;
+        padding: clamp(28px, 7vw, 92px);
+        color: #f4f8ff;
+        font-family: "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+        background:
+          radial-gradient(circle at 74% 42%, rgba(127, 170, 220, .18), transparent 34%),
+          radial-gradient(circle at 18% 16%, rgba(63, 119, 166, .16), transparent 28%),
+          linear-gradient(132deg, #07111d 0%, #0a1727 54%, #07101b 100%);
+      }
+      .boot-brand { display: flex; align-items: center; gap: 12px; }
+      .boot-mark {
+        display: grid; width: 44px; height: 44px; place-items: center;
+        border-radius: 14px; color: #fff; background: linear-gradient(145deg, #5f91bd, #39668f 54%, #315d86);
+        box-shadow: 0 8px 24px rgba(42, 118, 168, .28); font-size: 13px; font-weight: 750;
+      }
+      .boot-copy strong { display: block; font-size: 17px; letter-spacing: -.02em; }
+      .boot-copy small { display: block; margin-top: 3px; color: #a8b7cb; font-size: 12px; }
+      .boot-hero { max-width: 620px; display: flex; flex-direction: column; gap: 18px; }
+      .boot-kicker { color: #b8c9dd; font-size: 12px; font-weight: 750; letter-spacing: .22em; }
+      .boot-title {
+        margin: 0; color: #f5f8ff; font-size: clamp(42px, 6.5vw, 78px);
+        line-height: 1.02; letter-spacing: -.065em; font-weight: 800;
+      }
+      .boot-title em { color: #c7ddf7; font-style: normal; }
+      .boot-lede { max-width: 520px; margin: 0; color: #bdcada; font-size: clamp(15px, 1.5vw, 18px); line-height: 1.85; }
+      .boot-progress { width: 184px; height: 3px; overflow: hidden; border-radius: 99px; background: rgba(192, 219, 245, .13); }
+      .boot-progress::after {
+        display: block; width: 44%; height: 100%; content: "";
+        border-radius: inherit; background: #8bb9e9;
+        animation: boot-slide 1.15s cubic-bezier(.22, 1, .36, 1) infinite alternate;
+      }
+      @keyframes boot-slide { from { transform: translateX(-15%); } to { transform: translateX(145%); } }
+      @media (prefers-reduced-motion: reduce) { .boot-progress::after { animation: none; width: 100%; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-shell" role="status" aria-live="polite">
+        <div class="boot-brand">
+          <span class="boot-mark">AG</span>
+          <span class="boot-copy"><strong>AgentGuard 智测盾</strong><small>TRACEABLE SECURITY VALIDATION</small></span>
+        </div>
+        <div class="boot-hero">
+          <span class="boot-kicker">AGENT QUALITY &amp; SECURITY</span>
+          <h1 class="boot-title">让每一次<br />智能体决策，<br /><em>都有证据。</em></h1>
+          <p class="boot-lede">从资产接入、测试执行到轨迹审计，把不可见的智能体行为变成可验证、可回归的安全证据。</p>
+        </div>
+        <span class="boot-progress" aria-hidden="true"></span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -84,7 +84,7 @@ def invoke_agent(agent_id: str, payload: InvokeRequest, db: Session = Depends(ge
             )
         except TargetScopeError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        raise HTTPException(status_code=501, detail="真实 Agent 适配器尚未启用；当前版本不会发起外部请求。")
+        raise HTTPException(status_code=501, detail="外部 Agent 适配器尚未启用；当前版本不会发起外部请求。")
     invocation = invoke_mock(payload.input)
     return {
         "agent_id": agent.id,
