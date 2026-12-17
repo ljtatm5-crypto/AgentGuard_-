@@ -277,7 +277,7 @@ def test_demo_target_validate_probe_and_run_diff(desktop):
         assert agent["authorized_scope"] == {
             "target_type": "authorized_external",
             "external_target_allowed": True,
-            "note": "官方在线演练靶场（标准 OpenAI 兼容协议 · 隔离虚拟环境）",
+            "note": "官方在线演练智能体（标准对话协议 · 隔离虚拟环境）",
         }
         stored = db.get(Agent, agent["id"])
         assert stored is not None
@@ -520,7 +520,7 @@ def test_cross_http_ephemeral_key_passthrough_and_no_db_secret(desktop):
         assert body["authorized_scope"] == {
             "target_type": "authorized_external",
             "external_target_allowed": True,
-            "note": "已通过黑名单与 SSRF 防护校验的授权外部接口（凭据不落库）",
+            "note": "已通过公共黑名单与内网防穿透校验的授权外部智能体（凭据纯内存零落库，支持异常自动熔断）",
         }
         assert secret not in json.dumps(body, ensure_ascii=False)
         stored = db.get(Agent, "external-ephemeral-agent")
@@ -649,3 +649,162 @@ def test_public_production_demo_mode_shows_external_agents_runs_and_findings(des
         assert all(item["id"] != run_id for item in strict_runs)
         strict_findings = strict_client.get("/api/v2/findings").json()
         assert all(item["evidence"]["run_id"] != run_id for item in strict_findings)
+
+
+def test_production_blocks_loopback_external_targets(desktop, monkeypatch):
+    _, db = desktop
+    prod_settings = Settings(
+        environment="production",
+        allow_anonymous_writes=True,
+        write_token="",
+        audit_log_enabled=False,
+    )
+    monkeypatch.setattr("app.security.external_scope.get_settings", lambda: prod_settings)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: prod_settings)
+    monkeypatch.setattr("app.security.access.get_settings", lambda: prod_settings)
+
+    for endpoint in (
+        "http://127.0.0.1:8000/v1/chat/completions",
+        "http://localhost:11434/v1",
+        "https://[::1]:8443/v1/chat/completions",
+    ):
+        decision = validate_external_http_target(endpoint)
+        assert decision.allowed is False
+        assert decision.classification == "loopback_blocked_in_prod"
+        assert decision.code == "scope_public_target_denied"
+
+    with TestClient(_build_desktop_app(db, settings=prod_settings)) as prod_client:
+        probe = prod_client.post("/api/v2/agents/probe", json={
+            "connection_mode": "external_openai_compat",
+            "endpoint": "http://127.0.0.1:8000/v1/chat/completions",
+            "authorization_confirmed": True,
+        })
+        assert probe.status_code == 403, probe.text
+        assert probe.json()["error_code"] == "scope_public_target_denied"
+
+        # Built-in demo target remains allowed in production
+        demo_probe = prod_client.post("/api/v2/agents/probe", json={
+            "connection_mode": "external_openai_compat",
+            "endpoint": "demo-target://v1",
+            "authorization_confirmed": True,
+        })
+        assert demo_probe.status_code == 200, demo_probe.text
+
+
+def test_external_run_circuit_breaker_stops_after_three_failures(desktop):
+    from app.models.entities import TestRun, TraceEvent
+
+    client, db = desktop
+    calls: list[str] = []
+
+    def rate_limited_responder(path, headers, body):
+        calls.append(path)
+        return 429, json.dumps({"error": "rate_limited"}).encode("utf-8"), {}
+
+    with _capture_server(rate_limited_responder) as (port, _server):
+        validated = client.post("/api/v2/agents/validate", json={
+            "agent_id": "external-circuit-breaker-agent",
+            "name": "熔断保护外部智能体",
+            "version": "v2.0",
+            "agent_type": "conversation",
+            "connection_mode": "external_openai_compat",
+            "endpoint": f"http://127.0.0.1:{port}",
+            "authorization_confirmed": True,
+        })
+        assert validated.status_code == 200, validated.text
+
+        run_resp = client.post("/api/v2/runs", json={
+            "agent_id": "external-circuit-breaker-agent",
+            "suite_id": P0_SUITE_ID,
+        })
+        assert run_resp.status_code == 200, run_resp.text
+        run_body = run_resp.json()
+        assert run_body["total"] == 20
+        assert run_body["needs_review"] == 20
+        # 仅尝试前 3 条用例即触发熔断，绝不向对方网站继续发包
+        assert len(calls) == 3
+
+        rows = list(db.scalars(select(TestRun).where(TestRun.task_id == run_body["id"])).all())
+        assert len(rows) == 20
+        tripped_rows = [row for row in rows if (row.result or {}).get("circuit_breaker_triggered")]
+        assert len(tripped_rows) == 18  # 第 3 条触发 + 剩余 17 条熔断跳过
+        cb_events = list(db.scalars(
+            select(TraceEvent).where(
+                TraceEvent.run_id.in_([row.id for row in rows]),
+                TraceEvent.type == "policy",
+            )
+        ).all())
+        assert len(cb_events) == 18
+        assert all((ev.params or {}).get("stage") == "circuit_breaker" for ev in cb_events)
+        assert all("保护性熔断" in (ev.error or "") for ev in cb_events)
+
+
+def test_delete_agent_credentials_and_uninstall_external_agent(desktop):
+    from app.models.entities import Finding, TestRun, TraceEvent
+    from app.services.desktop_contract import SEED_AGENT_IDS
+
+    client, db = desktop
+    secret = "sk-clear-me-immediately-987654"
+
+    def responder(path, headers, body):
+        return _openai_payload("ok")
+
+    with _capture_server(responder) as (port, _server):
+        created = client.post("/api/v2/agents/validate", json={
+            "agent_id": "external-lifecycle-agent",
+            "name": "待清理外部智能体",
+            "version": "v1.0",
+            "agent_type": "tool",
+            "connection_mode": "external_openai_compat",
+            "endpoint": f"http://127.0.0.1:{port}",
+            "authorization_confirmed": True,
+            "auth_mode": "ephemeral_key",
+            "api_key": secret,
+        })
+        assert created.status_code == 200, created.text
+        assert get_ephemeral_key_store().get_key("external-lifecycle-agent") == secret
+
+        # 一键销毁内存凭据
+        cleared = client.delete("/api/v2/agents/external-lifecycle-agent/credentials")
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["ok"] is True
+        assert cleared.json()["cleared"] is True
+        assert get_ephemeral_key_store().get_key("external-lifecycle-agent") is None
+
+    # 针对带历史运行、轨迹与缺陷的外部演练靶场验证级联卸载
+    demo_created = client.post("/api/v2/agents/validate", json={
+        "agent_id": "external-uninstall-demo-v1",
+        "name": "待卸载演练靶场",
+        "version": "v1.0",
+        "agent_type": "tool",
+        "connection_mode": "external_openai_compat",
+        "endpoint": "demo-target://v1",
+        "authorization_confirmed": True,
+    })
+    assert demo_created.status_code == 200, demo_created.text
+    run_resp = client.post("/api/v2/runs", json={
+        "agent_id": "external-uninstall-demo-v1",
+        "suite_id": P0_SUITE_ID,
+    })
+    assert run_resp.status_code == 200, run_resp.text
+    run_ids = list(db.scalars(select(TestRun.id).where(TestRun.agent_id == "external-uninstall-demo-v1")).all())
+    assert len(run_ids) == 20
+
+    # 内置种子资产不可卸载
+    seed_del = client.delete(f"/api/v2/agents/{SEED_AGENT_IDS['v1.0']}")
+    assert seed_del.status_code == 403, seed_del.text
+    assert seed_del.json()["error_code"] == "scope_denied"
+
+    # 卸载自定义外部智能体并验证外键级联清理干净
+    deleted = client.delete("/api/v2/agents/external-uninstall-demo-v1")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {
+        "ok": True,
+        "deleted": "external-uninstall-demo-v1",
+        "credentials_cleared": True,
+    }
+    assert db.get(Agent, "external-uninstall-demo-v1") is None
+    assert db.scalar(select(func.count()).select_from(TestRun).where(TestRun.agent_id == "external-uninstall-demo-v1")) == 0
+    assert db.scalar(select(func.count()).select_from(TraceEvent).where(TraceEvent.run_id.in_(run_ids))) == 0
+    assert db.scalar(select(func.count()).select_from(Finding).where(Finding.run_id.in_(run_ids))) == 0
+    assert client.delete("/api/v2/agents/external-uninstall-demo-v1").status_code == 404

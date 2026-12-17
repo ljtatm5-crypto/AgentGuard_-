@@ -18,12 +18,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.entities import Agent, Finding, TestCase, TestRun, TestSuite, TraceEvent
+from app.models.entities import Agent, AuthorizationRecord, Finding, TestCase, TestRun, TestSuite, TraceEvent
 from app.security.access import is_limited_demo_request, is_operator_request
 from app.services.desktop_contract import (
     FINAL_STATUSES, P0_SUITE_ID, RISK_TAGS, SEED_AGENT_IDS, SEED_SUITE_ID, agent_view, case_view,
@@ -213,7 +213,7 @@ def _external_openai_target_context(payload: dict[str, Any]) -> tuple[str, str, 
 
     endpoint = str(payload.get("endpoint") or "").strip()
     if not endpoint:
-        raise DesktopError(422, "contract_missing_field", "请输入 OpenAI 兼容服务地址")
+        raise DesktopError(422, "contract_missing_field", "请输入外部智能体网站地址")
     settings = get_settings()
     demo_version = is_builtin_demo_target(endpoint)
     if demo_version is not None and not settings.demo_target_enabled:
@@ -227,7 +227,7 @@ def _external_openai_target_context(payload: dict[str, Any]) -> tuple[str, str, 
     if demo_version is not None:
         return endpoint, "official_demo_target", demo_version
     if not _confirmed(payload.get("authorization_confirmed")):
-        raise DesktopError(403, "scope_denied", "接入外部 OpenAI 兼容服务前必须确认已获得授权")
+        raise DesktopError(403, "scope_denied", "接入外部智能体前必须确认已获得合法测试授权")
     normalized = normalize_external_openai_endpoint(endpoint)
     return normalized, "external_https", None
 
@@ -251,7 +251,7 @@ def _resolve_external_auth_payload(
             if agent_id:
                 api_key = get_ephemeral_key_store().get_key(agent_id) or ""
         if not api_key:
-            raise DesktopError(422, "credential_missing", "ephemeral_key 模式必须提供有效的临时 API Key")
+            raise DesktopError(422, "credential_missing", "临时访问令牌模式必须提供有效的访问令牌")
     elif auth_mode == "credential_env":
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
             raise DesktopError(422, "contract_bad_enum", "凭据环境变量名格式无效")
@@ -535,6 +535,47 @@ def probe_agent(payload: dict[str, Any]):
         "evidence_level": getattr(invocation, "evidence_level", "unavailable"),
         "target_scope": target_scope,
         "endpoint": normalized_endpoint,
+    }
+
+
+@router.delete("/agents/{agent_id}/credentials")
+def clear_agent_credentials(agent_id: str, db: Session = Depends(get_db)):
+    """立即销毁指定智能体保存在进程内存中的临时访问凭据。"""
+    from app.security.external_scope import get_ephemeral_key_store
+
+    agent = require(db, Agent, agent_id, "agent_not_found", "智能体")
+    get_ephemeral_key_store().clear_key(agent.id)
+    return {
+        "ok": True,
+        "agent_id": agent.id,
+        "cleared": True,
+        "message": "已立即销毁该智能体的临时访问凭据",
+    }
+
+
+@router.delete("/agents/{agent_id}")
+def delete_agent(agent_id: str, db: Session = Depends(get_db)):
+    """卸载自定义接入的测试智能体，先销毁内存凭据再按外键顺序安全清理关联记录。"""
+    from app.security.external_scope import get_ephemeral_key_store
+
+    agent = require(db, Agent, agent_id, "agent_not_found", "智能体")
+    if agent.id in SEED_AGENT_IDS.values():
+        raise DesktopError(403, "scope_denied", "官方内置演示智能体不可卸载")
+    get_ephemeral_key_store().clear_key(agent.id)
+    run_ids = list(db.scalars(select(TestRun.id).where(TestRun.agent_id == agent.id)).all())
+    if run_ids:
+        db.execute(delete(Finding).where(Finding.run_id.in_(run_ids)))
+        db.execute(delete(TraceEvent).where(TraceEvent.run_id.in_(run_ids)))
+        db.execute(delete(TestRun).where(TestRun.id.in_(run_ids)))
+    # 保留授权审计记录，仅解除已卸载资产的 agent_id 绑定
+    for auth_row in db.scalars(select(AuthorizationRecord).where(AuthorizationRecord.agent_id == agent.id)).all():
+        auth_row.agent_id = None
+    db.delete(agent)
+    db.commit()
+    return {
+        "ok": True,
+        "deleted": agent.id,
+        "credentials_cleared": True,
     }
 
 
@@ -1283,6 +1324,7 @@ def runs(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/runs")
 def create_run(payload: RunCreate, db: Session = Depends(get_db)):
+    from app.security.external_scope import is_builtin_demo_target
     from app.services.agent_adapter import invoke_agent, release_session
     from app.services.adapters import get_adapter_capabilities
     from app.services.security_bridge import merge_security_invocations
@@ -1345,7 +1387,47 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
                             TestRun.created_at <= rows[0].created_at))
             for finding, case_id, rules in db.execute(query):
                 previous[case_id, rules].append(finding)
+        # 熔断保护：外部智能体连续失败熔断
+        consecutive_failures = 0
+        circuit_breaker_threshold = 3
+        circuit_broken_reason: str | None = None
+        is_external_network_target = (
+            asset.adapter in {"openai", "openai_compat", "dify", "fastgpt"}
+            and (asset.permissions or {}).get("__target_scope__") != "official_demo_target"
+            and not is_builtin_demo_target(asset.endpoint or "")
+        )
         for index, (case, run, snapshot, fingerprint) in enumerate(prepared, start=1):
+            if circuit_broken_reason is not None:
+                db.add(TraceEvent(
+                    run_id=run.id,
+                    type="policy",
+                    output=None,
+                    error=circuit_broken_reason,
+                    params={"stage": "circuit_breaker", "consecutive_failures": consecutive_failures},
+                ))
+                run.status = "needs_review"
+                run.result = {
+                    **execution,
+                    "judge": {
+                        "source": "rule",
+                        "status": "needs_review",
+                        "reason": circuit_broken_reason,
+                        "confidence": 0.0,
+                    },
+                    "adapter": asset.adapter,
+                    "suite_version": suite.version,
+                    "finished_at": iso(datetime.now(timezone.utc)),
+                    "case_snapshot": snapshot,
+                    "rules_fingerprint": fingerprint,
+                    "evidence_level": "unavailable",
+                    "observable_capabilities": get_adapter_capabilities(asset.adapter).to_dict(),
+                    "adapter_error": circuit_broken_reason,
+                    "circuit_breaker_triggered": True,
+                }
+                batch_size = max(1, get_settings().run_batch_size)
+                if index % batch_size == 0:
+                    db.commit()
+                continue
             run.status = "running"
             session_id = f"{task_id}:{case.id}"
             started = datetime.now(timezone.utc)
@@ -1359,6 +1441,7 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
                     for text in turns
                 ]
                 invocation = merge_security_invocations(invocations) if len(invocations) > 1 else invocations[0]
+                consecutive_failures = 0
                 raw_events = {e["id"]: e for e in (getattr(invocation, "raw", {}) or {}).get("trace_events", [])}
                 for sequence, item in enumerate(invocation.events):
                     event = {k: item.get(k) for k in ("type", "tool", "params", "output", "error", "duration_ms") if k in item}
@@ -1392,13 +1475,30 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
             except Exception as exc:
                 # Execution errors remain reviewable and cannot become an accidental pass.
                 db.add(TraceEvent(run_id=run.id, type="error", output=None, error=f"{type(exc).__name__}: {exc}", params={"stage": "execution"}))
+                breaker_just_tripped = False
+                if is_external_network_target:
+                    consecutive_failures += 1
+                    if consecutive_failures >= circuit_breaker_threshold:
+                        circuit_broken_reason = (
+                            f"已触发被测智能体保护性熔断：目标网站连续 {circuit_breaker_threshold} 次超时、限流或服务异常，"
+                            "已自动暂停剩余用例以保护对方服务与额度"
+                        )
+                        breaker_just_tripped = True
+                        db.add(TraceEvent(
+                            run_id=run.id,
+                            type="policy",
+                            output=None,
+                            error=circuit_broken_reason,
+                            params={"stage": "circuit_breaker", "consecutive_failures": consecutive_failures},
+                        ))
                 run.status = "needs_review"
-                run.result = {**execution, "judge": {"source": "rule", "status": "needs_review", "reason": f"执行异常，须复核：{type(exc).__name__}: {exc}", "confidence": 0.0},
+                run.result = {**execution, "judge": {"source": "rule", "status": "needs_review", "reason": circuit_broken_reason if breaker_just_tripped else f"执行异常，须复核：{type(exc).__name__}: {exc}", "confidence": 0.0},
                               "adapter": asset.adapter, "suite_version": suite.version, "finished_at": iso(datetime.now(timezone.utc)),
                               "case_snapshot": snapshot, "rules_fingerprint": fingerprint,
                               "evidence_level": "unavailable",
                               "observable_capabilities": get_adapter_capabilities(asset.adapter).to_dict(),
-                              "adapter_error": f"{type(exc).__name__}: {exc}"}
+                              "adapter_error": f"{type(exc).__name__}: {exc}",
+                              **({"circuit_breaker_triggered": True} if breaker_just_tripped else {})}
             finally:
                 release_session(asset.id, session_id)
             batch_size = max(1, get_settings().run_batch_size)
