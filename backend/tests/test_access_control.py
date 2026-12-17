@@ -33,6 +33,11 @@ def make_client(*, token: str = "operator-secret", allow_anonymous: bool = False
         await request.body()
         return {"ok": True}
 
+    @app.post("/api/v2/agent/adaptive-test")
+    async def adaptive_test(request: Request):
+        await request.body()
+        return {"ok": True}
+
     @app.get("/api/v2/runs/{task_id}")
     def private_read(task_id: str):
         return {"task_id": task_id, "raw": "demo evidence"}
@@ -107,6 +112,17 @@ def test_rate_limit_is_enforced():
     assert client.post("/write", json={}, headers=headers).status_code == 200
     response = client.post("/write", json={}, headers=headers)
     assert response.status_code == 429
+    assert response.headers["retry-after"]
+
+
+def test_adaptive_test_has_stricter_rate_limit():
+    client = make_client(limit=30)
+    headers = {"Authorization": "Bearer operator-secret"}
+    for _ in range(6):
+        assert client.post("/api/v2/agent/adaptive-test", json={}, headers=headers).status_code == 200
+    response = client.post("/api/v2/agent/adaptive-test", json={}, headers=headers)
+    assert response.status_code == 429
+    assert response.json()["error_code"] == "adaptive_rate_limited"
     assert response.headers["retry-after"]
 
 
