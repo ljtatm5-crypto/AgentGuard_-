@@ -117,6 +117,19 @@ const agentProbeSchema = z.object({
   target_scope: z.string(),
 })
 
+const agentCredentialClearSchema = z.object({
+  ok: z.boolean(),
+  agent_id: z.string(),
+  cleared: z.boolean(),
+  message: z.string(),
+})
+
+const agentDeleteSchema = z.object({
+  ok: z.boolean(),
+  deleted: z.string(),
+  credentials_cleared: z.boolean().optional(),
+})
+
 const suiteSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -536,6 +549,8 @@ export const schemas = {
   agent: agentSchema,
   demoTargetInfo: demoTargetInfoSchema,
   agentProbe: agentProbeSchema,
+  agentCredentialClear: agentCredentialClearSchema,
+  agentDelete: agentDeleteSchema,
   suites: z.array(suiteSchema),
   suite: suiteSchema,
   case: caseSchema,

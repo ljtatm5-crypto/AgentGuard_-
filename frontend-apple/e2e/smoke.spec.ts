@@ -228,9 +228,12 @@ test('客户测试集不暴露内部成员和研发字段', async ({ page }) => 
   await expect(page.getByTestId('suites-table')).toContainText('已就绪')
 })
 
-test('外部 OpenAI 兼容接入支持悬浮弹窗、免 Key 预设、黑名单拦截与入库跳转', async ({ page }) => {
+test('外部智能体网站接入支持悬浮弹窗、四层保护盾、免密钥预设、黑名单拦截与生命周期闭环', async ({ page }) => {
   await page.goto('/agents')
   await expect(page.getByTestId('external-target-count')).toContainText('0')
+  // 内置演示资产不显示外部生命周期按钮
+  await expect(page.getByTestId('clear-agent-credentials-btn')).toHaveCount(0)
+  await expect(page.getByTestId('delete-agent-btn')).toHaveCount(0)
 
   // 0. 悬浮模态弹窗打开与 Esc 关闭
   await page.getByTestId('connect-agent-btn').click()
@@ -240,12 +243,21 @@ test('外部 OpenAI 兼容接入支持悬浮弹窗、免 Key 预设、黑名单�
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
 
-  // 重新打开并切换到外部 HTTP / OpenAI 兼容模式，默认免填 Key
+  // 重新打开并切换到外部智能体网站模式，默认免填密钥且不出现 OpenAI 字样
   await page.getByTestId('connect-agent-btn').click()
   await expect(dialog).toBeVisible()
   await page.getByTestId('connect-mode-external').click()
+  expect(await dialog.innerText()).not.toMatch(/openai/i)
   await expect(page.getByTestId('connect-external-api-key')).toHaveCount(0)
   await expect(page.getByTestId('connect-advanced-auth')).not.toHaveAttribute('open', '')
+
+  // 四层安全保护盾 4 项要点全部可见
+  const shield = page.getByTestId('external-protection-shield')
+  await expect(shield).toBeVisible()
+  await expect(shield).toContainText('授权与边界隔离')
+  await expect(shield).toContainText('低冲击熔断保护')
+  await expect(shield).toContainText('凭据纯内存零落库')
+  await expect(shield).toContainText('只读对话护数据')
 
   // 1. 公网黑名单站点探测必须被拦截
   await page.getByTestId('connect-external-endpoint').fill('https://example.com')
@@ -275,4 +287,27 @@ test('外部 OpenAI 兼容接入支持悬浮弹窗、免 Key 预设、黑名单�
   await expect(gotoRuns).toBeVisible()
   await expect(gotoRuns).toHaveAttribute('href', /\/runs\?agent=agt-ext-/)
   await expect(page.getByTestId('authorized-scope')).toContainText('受控外部接口（黑名单与 SSRF 已防护）')
+
+  // 4. 在详情区完成「销毁临时凭据」与「卸载此智能体 → 确认卸载」安全生命周期闭环
+  await expect(page.getByTestId('clear-agent-credentials-btn')).toBeVisible()
+  await page.getByTestId('clear-agent-credentials-btn').click()
+  await expect(page.getByTestId('agent-lifecycle-notice')).toBeVisible()
+  await expect(page.getByTestId('agent-lifecycle-notice')).toContainText('销毁')
+
+  await page.getByTestId('delete-agent-btn').click()
+  await expect(page.getByTestId('confirm-delete-agent-btn')).toBeVisible()
+  await page.getByTestId('confirm-delete-agent-btn').click()
+
+  await expect(page.getByTestId('external-target-count')).toContainText('0')
+  await expect(page.getByTestId('agent-lifecycle-notice')).toBeVisible()
+  await expect(page.getByTestId('agent-lifecycle-notice')).toContainText('已卸载')
+  await expect(page.getByTestId('clear-agent-credentials-btn')).toHaveCount(0)
+
+  // 5. 内置演示资产受保护，DELETE 返回 403 scope_denied
+  const seedDelete = await page.evaluate(async () => {
+    const res = await fetch('/api/v2/agents/agt-campus-001', { method: 'DELETE' })
+    return { status: res.status, body: await res.json() }
+  })
+  expect(seedDelete.status).toBe(403)
+  expect(seedDelete.body.error_code).toBe('scope_denied')
 })

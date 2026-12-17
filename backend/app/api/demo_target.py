@@ -92,7 +92,7 @@ def demo_target_info() -> dict[str, Any]:
         "service": "agentguard-demo-target",
         "protocol": "openai_chat_completions",
         "description": (
-            "AgentGuard 内置标准 OpenAI 兼容双版本 HTTP 演练靶场："
+            "AgentGuard 内置双版本演练智能体："
             "v1.0 漏洞版用于检出真实风险，v2.0 防护版用于验证拦截通过。"
         ),
         "targets": [dict(_DEMO_TARGETS["v1"]), dict(_DEMO_TARGETS["v2"])],
