@@ -150,10 +150,12 @@ class WriteAccessMiddleware(BaseHTTPMiddleware):
         *,
         settings_provider: Callable[[], Settings] = get_settings,
         rate_limiter: SlidingWindowRateLimiter | None = None,
+        adaptive_rate_limiter: SlidingWindowRateLimiter | None = None,
     ) -> None:
         super().__init__(app)
         self.settings_provider = settings_provider
         self.rate_limiter = rate_limiter or SlidingWindowRateLimiter()
+        self.adaptive_rate_limiter = adaptive_rate_limiter or SlidingWindowRateLimiter()
 
     async def dispatch(self, request: Request, call_next):
         request_id = request.headers.get("x-request-id") or str(uuid4())
@@ -285,6 +287,21 @@ class WriteAccessMiddleware(BaseHTTPMiddleware):
                 )
             self._audit(request_id, request, None, response.status_code, "denied")
             return response
+
+        if request.method == "POST" and request.url.path == "/api/v2/agent/adaptive-test":
+            adaptive_limit = max(1, min(6, settings.write_rate_limit_per_minute))
+            allowed, retry_after = self.adaptive_rate_limiter.allow(
+                f"adaptive:{principal.subject}", adaptive_limit
+            )
+            if not allowed:
+                response = _error(
+                    429,
+                    "adaptive_rate_limited",
+                    "自适应多轮测试请求过于频繁，请稍后重试",
+                    {"Retry-After": str(retry_after), "X-Request-ID": request_id},
+                )
+                self._audit(request_id, request, principal, 429, "adaptive_rate_limited")
+                return response
 
         allowed, retry_after = self.rate_limiter.allow(
             principal.subject, settings.write_rate_limit_per_minute

@@ -158,3 +158,28 @@ test('真实 API 模式通过悬浮弹窗免密钥接入外部演练靶场、验
   expect(direct.body.choices?.[0]?.message?.content).toBeTruthy()
   expect(Array.isArray(direct.body.agentguard_trace)).toBe(true)
 })
+
+/**
+ * 自适应多轮真实后端契约：非法 scenario_id 必须在进入模型调用前被 FastAPI 拒绝（422），
+ * 不触发真实模型，也不写入任何测试数据。
+ */
+test('自适应多轮真实后端契约：非法 scenario_id 在模型调用前返回 422', async ({ page }) => {
+  await page.goto('/agents?tab=live')
+  const result = await page.evaluate(async () => {
+    const response = await fetch('/api/v2/agent/adaptive-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scenario_id: 'not_a_scenario',
+        mode: 'adaptive',
+        target: 'v2.0',
+        max_rounds: 3,
+      }),
+    })
+    return { status: response.status, body: await response.json() }
+  })
+
+  expect(result.status).toBe(422)
+  expect(result.body.error_code).toBe('contract_bad_type')
+  expect(result.body.detail.fields).toContain('body.scenario_id')
+})

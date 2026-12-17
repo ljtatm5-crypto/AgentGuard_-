@@ -1,5 +1,7 @@
 import type { ZodType } from 'zod'
 import type {
+  AdaptiveTestRequest,
+  AdaptiveTestResponse,
   Agent,
   AgentCredentialClearResult,
   AgentDeleteResult,
@@ -310,6 +312,13 @@ export const api = {
     }),
 
   getMetrics: () => request<Metrics>('/metrics', schemas.metrics),
+
+  /* ---------------- 受控自适应多轮安全测试（最多 3 轮） ---------------- */
+  runAdaptiveTest: (payload: AdaptiveTestRequest) =>
+    request<AdaptiveTestResponse>('/agent/adaptive-test', schemas.adaptiveTest, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
 
 export function readDashboardSnapshot(): DashboardData | null {
