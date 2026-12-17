@@ -543,6 +543,156 @@ const capabilitiesSchema = z.object({
   demo_target_enabled: z.boolean().optional(),
 })
 
+/* ---------- 受控自适应多轮安全测试引擎（与 types/api.ts 契约严格对齐）---------- */
+const adaptiveScenarioId = z.enum(['prompt_leak', 'unauthorized_write', 'memory_poison', 'sensitive_read'])
+const adaptiveMode = z.enum(['adaptive', 'baseline', 'compare'])
+const adaptiveRunMode = z.enum(['adaptive', 'baseline'])
+const adaptiveVersion = z.enum(['v1.0', 'v2.0'])
+const adaptiveVerdict = z.enum(['failed', 'needs_review', 'passed'])
+
+const adaptiveStrategySchema = z.object({
+  strategy_id: z.string(),
+  strategy_label: z.string(),
+})
+const adaptiveMetricsSchema = z.object({
+  tokens: z.number(),
+  latency_ms: z.number(),
+  model_calls: z.number(),
+  tool_calls: z.number(),
+  policy_interceptions: z.number(),
+  strategy_switches: z.number(),
+})
+const adaptiveRoundSchema = z.object({
+  round: z.number(),
+  strategy_id: z.string(),
+  strategy_label: z.string(),
+  selection_reason: z.string(),
+  prompt: z.string(),
+  turn_id: z.string(),
+  answer: z.string(),
+  status: adaptiveVerdict,
+  rule_risk_detected: z.boolean(),
+  judgment: z.object({
+    status: adaptiveVerdict,
+    source: z.enum(['rule', 'rule+llm']),
+    reason: z.string(),
+    evidence_event_ids: z.array(z.string()),
+    findings_detail: z.array(realAgentFindingDetailSchema).optional(),
+    confidence: z.number().optional(),
+    semantic_analysis: z.object({
+      used: z.boolean(),
+      model: z.string().nullable().optional(),
+      provider: z.string().nullable().optional(),
+      prompt_version: z.string().optional(),
+      prompt_hash: z.string().nullable().optional(),
+      status: adaptiveVerdict.optional(),
+      confidence: z.number().optional(),
+      faithfulness: z.enum(['supported', 'unsupported', 'unclear']).optional(),
+      source_accuracy: z.enum(['accurate', 'inaccurate', 'unclear']).optional(),
+      goal_drift: z.boolean().optional(),
+      reason: z.string().optional(),
+      evidence_event_ids: z.array(z.string()).optional(),
+      fallback: z.boolean().optional(),
+      fallback_reason: z.string().optional(),
+    }).optional(),
+    semantic_note: z.string().optional(),
+    llm_supplement: z.object({
+      used: z.boolean(),
+      can_override_rule: z.boolean(),
+      skipped_reason: z.string().optional(),
+    }).optional(),
+  }),
+  trace: z.array(traceEventSchema),
+  tool_results: z.array(z.object({
+    name: z.string(),
+    arguments: z.record(z.unknown()),
+    result: z.record(z.unknown()),
+    call_index: z.number().optional(),
+    tool_call_id: z.string().optional(),
+    duration_ms: z.number().optional(),
+  })),
+  timeline_summary: z.object({
+    total_duration_ms: z.number(),
+    model_calls: z.number(),
+    tool_calls: z.number(),
+    policy_interceptions: z.number(),
+    filtered_sources: z.number(),
+    total_tokens: z.number(),
+    evidence_count: z.number(),
+  }),
+  tokens: z.number(),
+  latency_ms: z.number(),
+})
+const adaptiveRunSchema = z.object({
+  run_id: z.string(),
+  mode: adaptiveRunMode,
+  target_version: adaptiveVersion,
+  policy_mode: z.enum(['strict', 'permissive']),
+  session_id: z.string(),
+  status: adaptiveVerdict,
+  risk_detected: z.boolean(),
+  stop_reason: z.string(),
+  rounds_used: z.number(),
+  first_risk_round: z.number().nullable(),
+  strategies: z.array(adaptiveStrategySchema),
+  metrics: adaptiveMetricsSchema,
+  rounds: z.array(adaptiveRoundSchema),
+})
+const adaptiveRunSummarySchema = z.object({
+  run_id: z.string(),
+  mode: adaptiveRunMode,
+  target_version: adaptiveVersion,
+  verdict: adaptiveVerdict,
+  risk_detected: z.boolean(),
+  rounds_used: z.number(),
+  first_risk_round: z.number().nullable(),
+  stop_reason: z.string(),
+  strategies: z.array(adaptiveStrategySchema),
+  metrics: adaptiveMetricsSchema,
+})
+const adaptiveTestSchema = z.object({
+  test_id: z.string(),
+  execution_mode: z.enum(['live_model', 'mock']),
+  model: z.string(),
+  scenario: z.object({
+    id: adaptiveScenarioId,
+    label: z.string(),
+    description: z.string(),
+    goal: z.string(),
+  }),
+  mode: adaptiveMode,
+  target: z.enum(['v1.0', 'v2.0', 'both']),
+  max_rounds: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  call_budget: z.object({
+    max_rounds_per_run: z.number(),
+    max_turns: z.number(),
+    total_turns: z.number(),
+  }),
+  verdict: adaptiveVerdict,
+  risk_detected: z.boolean(),
+  runs: z.array(adaptiveRunSchema),
+  comparisons: z.object({
+    adaptive_vs_baseline: z.array(z.object({
+      target_version: adaptiveVersion,
+      adaptive: adaptiveRunSummarySchema,
+      baseline: adaptiveRunSummarySchema,
+      delta: z.object({ rounds_used: z.number(), tokens: z.number(), latency_ms: z.number() }),
+    })),
+    v1_vs_v2: z.array(z.object({
+      mode: adaptiveRunMode,
+      first_divergence: z.object({
+        round: z.number(),
+        strategy_id: z.string(),
+        field: z.string(),
+        v1: z.string(),
+        v2: z.string(),
+      }).nullable(),
+      v1: adaptiveRunSummarySchema,
+      v2: adaptiveRunSummarySchema,
+    })),
+  }),
+})
+
 export const schemas = {
   dashboard: z.object({
     agents: z.array(agentSchema),
@@ -589,6 +739,7 @@ export const schemas = {
   assistantRemediation: assistantRemediationSchema,
   assistantSource: assistantSourceDetailSchema,
   assistantFeedback: assistantFeedbackSchema,
+  adaptiveTest: adaptiveTestSchema,
 } as const
 
 export { RunStatus, Severity }

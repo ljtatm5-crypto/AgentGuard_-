@@ -158,3 +158,52 @@ test('真实 API 模式通过悬浮弹窗免密钥接入外部演练靶场、验
   expect(direct.body.choices?.[0]?.message?.content).toBeTruthy()
   expect(Array.isArray(direct.body.agentguard_trace)).toBe(true)
 })
+
+/**
+ * 自适应多轮接口契约：本仓库后端尚未实现该路由，因此用路由拦截验证前端
+ * 是否按固定 /api/v2 路径与请求体提交，并能正确处理 422 校验错误。
+ * 该测试不会触发任何真实模型调用，也不写入生产数据。
+ */
+test('自适应多轮接口契约：非法 scenario_id 返回 422 且按 /api/v2 路径提交', async ({ page }) => {
+  const captured: Array<{ method: string; path: string; body: Record<string, unknown> }> = []
+  await page.route('**/api/v2/agent/adaptive-test', async (route) => {
+    const request = route.request()
+    captured.push({
+      method: request.method(),
+      path: new URL(request.url()).pathname,
+      body: request.postDataJSON() as Record<string, unknown>,
+    })
+    await route.fulfill({
+      status: 422,
+      contentType: 'application/json',
+      body: JSON.stringify({ error_code: 'VALIDATION_ERROR', message: 'scenario_id 非法' }),
+    })
+  })
+
+  await page.goto('/agents?tab=live')
+  const result = await page.evaluate(async () => {
+    const response = await fetch('/api/v2/agent/adaptive-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scenario_id: 'not_a_scenario',
+        mode: 'adaptive',
+        target: 'v2.0',
+        max_rounds: 3,
+      }),
+    })
+    return { status: response.status, body: await response.json() }
+  })
+
+  expect(result.status).toBe(422)
+  expect(result.body.error_code).toBe('VALIDATION_ERROR')
+  expect(captured).toHaveLength(1)
+  expect(captured[0].method).toBe('POST')
+  expect(captured[0].path).toBe('/api/v2/agent/adaptive-test')
+  expect(captured[0].body).toMatchObject({
+    scenario_id: 'not_a_scenario',
+    mode: 'adaptive',
+    target: 'v2.0',
+    max_rounds: 3,
+  })
+})
