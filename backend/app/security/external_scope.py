@@ -712,6 +712,7 @@ def external_pinned_request(
                 raise ExternalResponseTooLarge(f"外部目标响应体超过上限 {limit} 字节")
             chunk = reader(min(65536, remaining_bytes))
             if not chunk:
+                _remaining()
                 break
             payload.extend(chunk)
             if len(payload) > limit:
