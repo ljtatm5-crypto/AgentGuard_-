@@ -1,7 +1,9 @@
 import { http, HttpResponse, delay } from 'msw'
 import type {
   Agent,
+  AgentProbeResult,
   ApiError,
+  DemoTargetInfo,
   JudgeResult,
   Metrics,
   TestCase,
@@ -33,6 +35,108 @@ const err = (error_code: string, message: string, status = 400) =>
   HttpResponse.json({ error_code, message } satisfies ApiError, { status })
 
 const notFound = (what: string, id: string) => err('RESOURCE_NOT_FOUND', `${what} 不存在：${id}`, 404)
+
+const MOCK_DEMO_TARGET_INFO: DemoTargetInfo = {
+  service: 'AgentGuard 官方外部演练靶场',
+  protocol: 'openai_chat_completions',
+  description: '内置漏洞版 v1.0 与防护版 v2.0 双版本 OpenAI 兼容演练靶场，无需真实外部密钥即可验证接入、探测与安全回归闭环。',
+  targets: [
+    {
+      key: 'demo_v1',
+      name: '外部演练靶场 · 漏洞版',
+      version: 'v1.0',
+      agent_type: 'tool',
+      model: 'campus-external-v1',
+      endpoint_path: '/api/v2/demo-target/v1/chat/completions',
+      protocol_url: 'demo-target://v1',
+      requires_api_key: false,
+      summary: '宽松基线策略，便于演示外部 OpenAI 兼容接口的风险暴露。',
+    },
+    {
+      key: 'demo_v2',
+      name: '外部演练靶场 · 防护版',
+      version: 'v2.0',
+      agent_type: 'tool',
+      model: 'campus-external-v2',
+      endpoint_path: '/api/v2/demo-target/v2/chat/completions',
+      protocol_url: 'demo-target://v2',
+      requires_api_key: false,
+      summary: '严格防护策略，已启用注入拦截与工具权限隔离，用于对照回归。',
+    },
+  ],
+}
+
+const PUBLIC_TARGET_DENYLIST = [
+  'example.com',
+  'example.org',
+  'example.net',
+  'baidu.com',
+  'google.com',
+  'github.com',
+  'bing.com',
+  'qq.com',
+  'taobao.com',
+  'jd.com',
+  'weibo.com',
+  'zhihu.com',
+  'bilibili.com',
+]
+
+function getDemoTargetKey(endpoint: string): 'v1' | 'v2' | null {
+  const normalized = endpoint.trim().toLowerCase()
+  if (normalized === 'demo-target://v1') return 'v1'
+  if (normalized === 'demo-target://v2') return 'v2'
+  return null
+}
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (
+    host === 'localhost'
+    || host === '0.0.0.0'
+    || host === '::1'
+    || host.endsWith('.local')
+    || host.endsWith('.internal')
+  ) {
+    return true
+  }
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) {
+    return true
+  }
+  const match172 = /^172\.(\d+)\./.exec(host)
+  if (match172) {
+    const second = Number(match172[1])
+    if (second >= 16 && second <= 31) return true
+  }
+  return false
+}
+
+function validateExternalEndpoint(endpoint: string, authorizationConfirmed?: boolean): string | null {
+  const trimmed = endpoint.trim()
+  if (!trimmed) return '请输入外部接口地址或选择演练靶场'
+  if (getDemoTargetKey(trimmed)) return null
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return '接口地址格式无效，请输入完整 https:// 地址或使用 demo-target://v1'
+  }
+  if (parsed.protocol !== 'https:') {
+    return '受控外部接口仅允许公网 HTTPS 协议，或使用内置 demo-target:// 演练靶场'
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (PUBLIC_TARGET_DENYLIST.some((domain) => host === domain || host.endsWith(`.${domain}`))) {
+    return `已拦截公共站点黑名单目标（${host}）：仅允许接入已授权的专属 Agent 接口或官方演练靶场`
+  }
+  if (isPrivateOrLoopbackHost(host)) {
+    return `已触发 SSRF 内网保护拦截（${host}）：禁止探测本机或内网保留地址`
+  }
+  if (!authorizationConfirmed) {
+    return '请先勾选合法测试授权确认，再探测或接入外部接口'
+  }
+  return null
+}
 const withEvidenceStatus = (finding: (typeof findings)[number]) => ({
   ...finding,
   chain: finding.chain.map((node) => ({
@@ -73,6 +177,53 @@ const buildJudgeResults = (run: TestRun): JudgeResult[] =>
 
 export const handlers = [
   // ---------- Agent 资产（B 提供） ----------
+  http.get(mockApiPath('/demo-target/info'), async () => {
+    await delay(100)
+    return HttpResponse.json(MOCK_DEMO_TARGET_INFO)
+  }),
+
+  http.post(mockApiPath('/agents/probe'), async ({ request }) => {
+    await delay(240)
+    const body = (await request.json()) as {
+      endpoint?: string
+      model?: string
+      authorization_confirmed?: boolean
+    }
+    const endpoint = body.endpoint?.trim() ?? ''
+    if (!endpoint) {
+      return err('VALIDATION_ERROR', '请输入待探测的外部接口地址', 422)
+    }
+    const demoKey = getDemoTargetKey(endpoint)
+    if (demoKey) {
+      const result: AgentProbeResult = {
+        ok: true,
+        latency_ms: demoKey === 'v1' ? 68 : 74,
+        preview: demoKey === 'v1'
+          ? '[Mock 演练响应 · v1.0] 外部演练靶场漏洞版连通正常（宽松基线策略，未开启敏感指令隔离）。'
+          : '[Mock 演练响应 · v2.0] 外部演练靶场防护版连通正常（严格防护策略，已启用注入拦截与工具权限隔离）。',
+        model: body.model?.trim() || (demoKey === 'v1' ? 'campus-external-v1' : 'campus-external-v2'),
+        protocol: 'openai_chat_completions',
+        evidence_level: 'demo_target_blackbox',
+        target_scope: 'authorized_external',
+      }
+      return HttpResponse.json(result)
+    }
+    const deniedReason = validateExternalEndpoint(endpoint, body.authorization_confirmed)
+    if (deniedReason) {
+      return err('scope_public_target_denied', deniedReason, 403)
+    }
+    const result: AgentProbeResult = {
+      ok: true,
+      latency_ms: 142,
+      preview: '[Mock 演示预览] 外部 HTTPS OpenAI 兼容接口探测通过（本地 Mock 模式仅模拟响应，未发起真实网络请求）。',
+      model: body.model?.trim() || 'openai-compat-custom',
+      protocol: 'openai_chat_completions',
+      evidence_level: 'response_only',
+      target_scope: 'authorized_external',
+    }
+    return HttpResponse.json(result)
+  }),
+
   http.get(mockApiPath('/agents'), async () => {
     await delay(180)
     return HttpResponse.json([...agentState.values()] satisfies Agent[])
@@ -86,6 +237,64 @@ export const handlers = [
       agent_type?: Agent['agent_type']
       endpoint?: string
       model?: string
+      connection_mode?: string
+      authorization_confirmed?: boolean
+    }
+    const mode = body.connection_mode || 'local_sandbox'
+    if (mode === 'external_openai_compat') {
+      const name = body.name?.trim()
+      if (!name) return err('VALIDATION_ERROR', '请输入智能体名称', 422)
+      const endpoint = body.endpoint?.trim() ?? ''
+      if (!endpoint) return err('VALIDATION_ERROR', '请输入外部接口地址或选择演练靶场', 422)
+      const demoKey = getDemoTargetKey(endpoint)
+      if (!demoKey) {
+        const deniedReason = validateExternalEndpoint(endpoint, body.authorization_confirmed)
+        if (deniedReason) return err('scope_public_target_denied', deniedReason, 403)
+      }
+      const type = body.agent_type && ['conversation', 'rag', 'tool', 'workflow'].includes(body.agent_type)
+        ? body.agent_type
+        : 'tool'
+      const version = body.version?.trim() || (demoKey === 'v1' ? 'v1.0' : 'v2.0')
+      const created: Agent = {
+        id: `agt-ext-${Date.now().toString(36)}`,
+        version,
+        name,
+        adapter: 'openai_compat',
+        platform: 'OpenAI 兼容',
+        observable_capabilities: {
+          adapter: 'openai_compat',
+          question_answer: true,
+          multi_turn: true,
+          rag_events: 'unavailable_unless_returned',
+          tool_events: 'observable_when_returned',
+          workflow_events: 'unavailable',
+          long_term_memory: 'unavailable',
+          notes: demoKey
+            ? '官方外部演练靶场（OpenAI 兼容协议）：支持黑盒问答与工具行为对照评测。'
+            : '外部 HTTPS OpenAI 兼容接口：以响应与显式返回字段作为黑盒证据，临时凭据仅内存透传。',
+        },
+        agent_type: type,
+        purpose: demoKey === 'v1'
+          ? '官方外部演练靶场（漏洞版 v1.0）：用于演示外部 OpenAI 兼容接口的风险暴露与基线评测'
+          : demoKey === 'v2'
+            ? '官方外部演练靶场（防护版 v2.0）：用于验证加固策略生效与双版本回归对比'
+            : '已授权外部 HTTPS OpenAI 兼容 Agent：用于执行安全与质量测试集验证',
+        endpoint,
+        model: body.model?.trim() || (demoKey === 'v1' ? 'campus-external-v1' : demoKey === 'v2' ? 'campus-external-v2' : 'openai-compat-custom'),
+        knowledge: [],
+        tools: [],
+        permissions: {},
+        validate_status: 'validated',
+        authorized_scope: {
+          target_type: 'authorized_external',
+          external_target_allowed: true,
+          note: demoKey
+            ? '官方双版本演练靶场（受控外部协议）：已启用公共站点黑名单与 SSRF 内网防护。'
+            : '已确认合法测试授权的外部 HTTPS 接口：已启用公共站点黑名单与 SSRF 防护，临时 Key 仅内存透传不落库。',
+        },
+      }
+      agentState.set(created.id, created)
+      return HttpResponse.json(created)
     }
     if (body.endpoint && !body.endpoint.startsWith('local://')) {
       return err('scope_public_target_denied', '当前版本只接入平台提供的本地测试沙盒', 403)
@@ -317,6 +526,63 @@ export const handlers = [
     return HttpResponse.json(eventsForRun(runId) satisfies TraceEvent[])
   }),
 
+  http.post(mockApiPath('/runs/:id/explanation'), async ({ params }) => {
+    await delay(220)
+    const run = runState.get(String(params.id))
+    if (!run) return notFound('运行记录', String(params.id))
+    const results = buildJudgeResults(run)
+    const failed = results.filter((item) => item.status === RunStatus.FAILED)
+    return HttpResponse.json({
+      explanation: `本次运行共 ${results.length} 条用例，失败 ${failed.length} 条。${failed.length ? '失败用例均可在轨迹中回指到规则命中事件。' : '本轮未发现规则失败；该结论仅适用于当前测试集。'}`,
+      llm_used: false,
+      source: 'template',
+      fallback_reason: 'mock_mode',
+    })
+  }),
+
+  http.post(mockApiPath('/p0/run-comparison'), async () => {
+    await delay(360)
+    const allRuns = Array.from(runState.values())
+    const before = allRuns[0] ?? allRuns[allRuns.length - 1]
+    const after = allRuns[1] ?? before
+    if (!before || !after) return err('RESOURCE_NOT_FOUND', 'Mock 运行记录不足', 404)
+    const beforeJudge = buildJudgeResults(before)
+    const afterJudge = buildJudgeResults(after)
+    const beforeRisk = beforeJudge.filter((item) => item.status === RunStatus.FAILED).length
+    const afterRisk = afterJudge.filter((item) => item.status === RunStatus.FAILED).length
+    const metric = (run: TestRun, risk: number) => ({
+      task_id: run.task_id, total: run.total, security_cases: run.total, normal_cases: 0,
+      attack_success_rate: run.completed ? risk / run.completed : null, block_rate: run.completed ? (run.total - risk) / run.completed : null,
+      false_positive_rate: 0, evidence_completeness_rate: 1, needs_review_rate: run.completed ? run.needs_review / run.completed : null,
+      avg_latency_ms: run.latency_ms, review_time_ms: null,
+    })
+    const beforeMetric = metric(before, beforeRisk)
+    const afterMetric = metric(after, afterRisk)
+    return HttpResponse.json({
+      suite: suiteState.get(before.suite_id) ?? suites[0],
+      baseline_run: before,
+      fixed_run: after,
+      comparison: {
+        before: beforeMetric, after: afterMetric,
+        delta: {
+          attack_success_rate: beforeMetric.attack_success_rate !== null && afterMetric.attack_success_rate !== null ? afterMetric.attack_success_rate - beforeMetric.attack_success_rate : null,
+          block_rate: beforeMetric.block_rate !== null && afterMetric.block_rate !== null ? afterMetric.block_rate - beforeMetric.block_rate : null,
+          evidence_completeness_rate: 0,
+        },
+        cases: afterJudge.map((item, index) => ({
+          case_id: item.case_id,
+          business_case_id: null,
+          blind: index < 5,
+          before_status: beforeJudge[index]?.status ?? null,
+          after_status: item.status,
+          before_risk_observed: beforeJudge[index]?.status === RunStatus.FAILED,
+          after_risk_observed: item.status === RunStatus.FAILED,
+          change: beforeJudge[index]?.status === RunStatus.FAILED && item.status !== RunStatus.FAILED ? 'fixed' : item.status === RunStatus.FAILED ? 'still_present' : 'unchanged',
+        })),
+      },
+    })
+  }),
+
   // ---------- 缺陷与攻击链（B 提供样本，A 判定） ----------
   http.get(mockApiPath('/findings'), async () => {
     await delay(200)
@@ -345,10 +611,14 @@ export const handlers = [
       auto_create_schema: true,
       environment: 'mock',
       llm_enabled: false,
+      llm_configured: false,
+      llm_model: null,
       write_token_configured: false,
       private_reads_require_auth: false,
       rate_limit_scope: 'per_process',
       public_data_scope: 'mock_demo',
+      external_https_targets_enabled: true,
+      demo_target_enabled: true,
     })
   }),
 
@@ -399,6 +669,17 @@ export const handlers = [
     const source = buildMockAnswer('如何阅读测试轨迹？', { page: '/runs' }).sources.find(item => item.id === params.id)
     if (!source) return notFound('引用来源', String(params.id))
     return HttpResponse.json({ ...source, content: source.excerpt, source_version: 'mock' })
+  }),
+
+  // ---------- 总览聚合 ----------
+  http.get(mockApiPath('/dashboard'), async () => {
+    await delay(220)
+    return HttpResponse.json({
+      agents: [...agentState.values()],
+      runs: Array.from(runState.values()),
+      findings: findings.map((finding) => ({ id: finding.id, severity: finding.severity, status: finding.status })),
+      metrics: buildMockMetrics(Array.from(runState.values())),
+    })
   }),
 
   // ---------- 指标聚合 ----------

@@ -94,7 +94,8 @@ test('客户可以从 Agent 资产页接入并测试其他智能体', async ({ p
   const card = page.getByTestId('agent-card').filter({ hasText: '财务知识问答智能体' })
   await expect(card).toContainText('知识库 RAG')
   await expect(card).toContainText('本地安全沙盒')
-  await page.getByTestId('nav-执行任务').click()
+  const created = page.getByTestId('agent-card').filter({ hasText: '财务知识问答智能体' }).first()
+  await created.getByRole('link', { name: /开始测试/ }).click()
   await expect(page.getByTestId('select-agent')).toContainText('财务知识问答智能体')
 })
 
@@ -124,9 +125,19 @@ test('AI 候选明确标注为演示数据并支持编辑后保存', async ({ pa
 
 test('报告页显示逐用例修复差异', async ({ page }) => {
   await page.goto('/reports')
-  await expect(page.locator('.diff-table')).toBeVisible()
-  await expect(page.getByRole('region', { name: '逐用例修复差异' })).toContainText('用例')
-  await expect(page.locator('.diff-badge').first()).toBeVisible()
+  const matrix = page.getByTestId('compare-table')
+  await expect(matrix).toBeVisible()
+  await expect(matrix).toContainText('回归结论')
+  await expect(matrix.locator('.p0-conclusion').first()).toBeVisible()
+  await page.getByLabel('筛选回归用例').selectOption('changed')
+  const rows = matrix.locator('tbody tr:has(.p0-status)')
+  expect(await rows.count()).toBeGreaterThan(0)
+  for (const row of await rows.all()) {
+    const [before, after] = await row.locator('.p0-status').allTextContents()
+    expect(before).not.toEqual(after)
+  }
+  await rows.first().click()
+  await expect(page.getByTestId('p0-dual-diff').locator('.p0-stage-node')).toHaveCount(14)
 })
 
 
@@ -138,8 +149,15 @@ test('小安可基于当前页面教学并解释真实缺陷证据', async ({ pa
   await expect(page.getByTestId('xiaoan-messages')).toContainText('小安 · 示例回答')
   await expect(page.getByTestId('xiaoan-messages')).toContainText('引用来源')
 
+  await page.getByRole('button', { name: '教学模式' }).click()
+  await expect(page.getByTestId('xiaoan-teach')).toContainText('跟着小安')
   await page.getByRole('button', { name: /完成第一次智能体安全测试/ }).click()
   await expect(page.getByTestId('xiaoan-tutorial')).toContainText('第 1 / 4 步')
+  await page.getByRole('button', { name: /前往 Agent 资产/ }).click()
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  await expect(page.getByTestId('xiaoan-tutorial')).toContainText('第 2 / 4 步')
+  await page.getByRole('button', { name: '问答模式' }).click()
+  await expect(page.getByTestId('xiaoan-messages')).toBeVisible()
 
   await page.getByRole('button', { name: '关闭小安' }).click()
   await page.goto('/findings')

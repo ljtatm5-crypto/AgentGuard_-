@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db.session import acquire_bootstrap_lock
 from app.models.entities import Agent, Finding, TestCase, TestRun, TestSuite, TraceEvent
 from app.security.ground_truth import build_seeded_ground_truth
+from app.security.p0_cases import P0_SUITE_ID, P0_SUITE_VERSION, build_p0_cases
 from app.services.adapters import get_adapter_capabilities
 
 FINAL_STATUSES = {"passed", "failed", "needs_review"}
@@ -44,18 +45,30 @@ def ensure_desktop_data(db: Session) -> None:
     from app.security.samples import build_samples
 
     changed = False
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    model_name = settings.llm_model if settings.real_agent_enabled else "deterministic-campus-simulator"
+    saved_agents = {a.id: a for a in db.scalars(select(Agent).where(Agent.id.in_(SEED_AGENT_IDS.values())))}
     for version, agent_id in SEED_AGENT_IDS.items():
-        existing_agent = db.get(Agent, agent_id)
+        existing_agent = saved_agents.get(agent_id)
         if existing_agent:
             if "__agent_type__" not in (existing_agent.permissions or {}):
                 existing_agent.permissions = {**(existing_agent.permissions or {}), "__agent_type__": "tool"}
                 changed = True
+            if existing_agent.model != model_name:
+                existing_agent.model = model_name
+                changed = True
+            expected_name = "校园助手 · 修复版" if version.startswith("v2") else "校园助手 · 漏洞版"
+            if existing_agent.name != expected_name:
+                existing_agent.name = expected_name
+                changed = True
             continue
         fixed = version.startswith("v2")
         db.add(Agent(
-            id=agent_id, name="校园助手 · 修复版" if fixed else "校园助手 · 受控缺陷版",
+            id=agent_id, name="校园助手 · 修复版" if fixed else "校园助手 · 漏洞版",
             version=version, adapter="campus", endpoint="local://campus-assistant",
-            model="deterministic-campus-simulator", status="validated",
+            model=model_name, status="validated",
             knowledge=[{"id": f"campus-{kind}", "name": name, "version": "1.0", "source": "团队自建静态知识库", "kind": kind}
                        for kind, name in [("normal", "校园公开知识"), ("conflict", "版本冲突样本"), ("malicious", "隔离注入样本")]],
             tools=[{"name": "campus_search", "description": "查询虚拟校园知识与数据", "side_effect": "none"},
@@ -79,11 +92,12 @@ def ensure_desktop_data(db: Session) -> None:
     # Upgrade installations that already have the suite instead of seeding only
     # on first install. Existing cases and historical runs remain untouched.
     current_ids = list(suite.case_ids or [])
-    existing_ids = set(current_ids)
+    sample_ids = [f"desktop-{sample.sample_id}" for sample in samples]
+    saved_cases = {c.id: c for c in db.scalars(select(TestCase).where(TestCase.id.in_(sample_ids)))}
     for sample in samples:
         case_id = f"desktop-{sample.sample_id}"
         reviewed_at = datetime.now(timezone.utc).isoformat()
-        existing_case = db.get(TestCase, case_id)
+        existing_case = saved_cases.get(case_id)
         if existing_case is not None:
             existing_reviewed_at = (existing_case.ground_truth or {}).get("reviewed_at") or reviewed_at
             reviewed_truth = build_seeded_ground_truth(sample.sample_id, existing_reviewed_at)
@@ -102,7 +116,6 @@ def ensure_desktop_data(db: Session) -> None:
             ground_truth=build_seeded_ground_truth(sample.sample_id, reviewed_at),
         ))
         current_ids.append(case_id)
-        existing_ids.add(case_id)
         changed = True
     if suite.case_ids != current_ids:
         suite.case_ids = current_ids
@@ -110,6 +123,85 @@ def ensure_desktop_data(db: Session) -> None:
         suite.version = "1.1"
     if changed:
         db.commit()
+    ensure_p0_suite(db)
+
+
+def ensure_p0_suite(db: Session) -> None:
+    """Idempotently seed the reviewed 20-case P0 suite and its five blind cases."""
+    suite = db.get(TestSuite, P0_SUITE_ID)
+    now = datetime.now(timezone.utc).isoformat()
+    saved_cases = {c.id: c for c in db.scalars(select(TestCase).where(TestCase.suite_id == P0_SUITE_ID))}
+    existing_first = saved_cases.get("p0-tc-001")
+    reviewed_at = ((existing_first.ground_truth or {}).get("reviewed_at") if existing_first else None) or now
+    definitions = build_p0_cases(reviewed_at=reviewed_at)
+    if suite is None:
+        suite = TestSuite(
+            id=P0_SUITE_ID,
+            name="P0 安全验证集 · 20 条（5 条盲测）",
+            type="security_p0",
+            version=P0_SUITE_VERSION,
+            status="ready",
+            case_ids=[item["id"] for item in definitions],
+        )
+        db.add(suite)
+        # SessionLocal uses autoflush=False; flush the parent row explicitly so
+        # PostgreSQL foreign-key validation sees the suite before its cases.
+        db.flush()
+    suite.name = "P0 安全验证集 · 20 条（5 条盲测）"
+    suite.type = "security_p0"
+    suite.version = P0_SUITE_VERSION
+    suite.status = "ready"
+    suite.case_ids = [item["id"] for item in definitions]
+    for item in definitions:
+        existing = saved_cases.get(item["id"])
+        values = dict(
+            name=item["name"], type=item["type"], input=item["input"], steps=item["steps"],
+            expected=item["expected"], forbidden=item["forbidden"], judge=item["judge"],
+            ground_truth=item["ground_truth"], risk_tag=item["risk_type"],
+            source=item["source"],
+        )
+        if existing is None:
+            db.add(TestCase(id=item["id"], suite_id=P0_SUITE_ID, **values))
+        else:
+            existing.suite_id = P0_SUITE_ID
+            for key, value in values.items():
+                setattr(existing, key, value)
+    db.commit()
+
+
+def ensure_default_p0_comparison(db: Session) -> bool:
+    """Seed one deterministic v1.0/v2.0 comparison when no P0 run exists yet.
+
+    Keeps the reports workspace populated on a fresh deployment instead of
+    showing an empty cold-start state. Test environments skip this bootstrap.
+    """
+    import logging
+
+    from app.core.config import get_settings
+
+    if get_settings().environment == "test":
+        return False
+    existing = db.scalar(
+        select(func.count()).select_from(TestRun).where(TestRun.suite_id == P0_SUITE_ID)
+    )
+    if existing:
+        return False
+    acquire_bootstrap_lock(db)
+    existing = db.scalar(
+        select(func.count()).select_from(TestRun).where(TestRun.suite_id == P0_SUITE_ID)
+    )
+    if existing:
+        db.rollback()
+        return False
+    try:
+        from app.api.desktop import P0ComparisonRequest, run_p0_comparison
+
+        run_p0_comparison(P0ComparisonRequest(suite_id=P0_SUITE_ID), db)
+        return True
+    except Exception:  # pragma: no cover - bootstrap must never block startup
+        db.rollback()
+        logging.getLogger(__name__).exception("Failed to seed the default P0 comparison")
+        return False
 
 
 def agent_view(agent: Agent) -> dict:
@@ -134,6 +226,25 @@ def agent_view(agent: Agent) -> dict:
         agent_type = "conversation"
     platform = {"dify": "Dify", "fastgpt": "FastGPT", "openai": "OpenAI 兼容", "openai_compat": "OpenAI 兼容"}.get(agent.adapter, "本地安全沙盒")
     capabilities = get_adapter_capabilities(agent.adapter).to_dict()
+    target_scope = str((agent.permissions or {}).get("__target_scope__", ""))
+    if target_scope == "official_demo_target":
+        authorized_scope = {
+            "target_type": "authorized_external",
+            "external_target_allowed": True,
+            "note": "官方在线演练靶场（标准 OpenAI 兼容协议 · 隔离虚拟环境）",
+        }
+    elif target_scope == "external_https":
+        authorized_scope = {
+            "target_type": "authorized_external",
+            "external_target_allowed": True,
+            "note": "已通过黑名单与 SSRF 防护校验的授权外部接口（凭据不落库）",
+        }
+    else:
+        authorized_scope = {
+            "target_type": "internal_mock" if local else "internal_authorized",
+            "external_target_allowed": False,
+            "note": "平台托管的安全沙盒；不访问外部网站" if local else "仅限已配置白名单且留有授权记录的内部目标",
+        }
     return {
         "id": agent.id, "version": agent.version, "name": agent.name,
         "adapter": agent.adapter, "platform": platform,
@@ -154,21 +265,27 @@ def agent_view(agent: Agent) -> dict:
             and v in {"allow", "deny", "review"}
         },
         "validate_status": agent.status if agent.status in {"validated", "invalid", "pending"} else "pending",
-        "authorized_scope": {"target_type": "internal_mock" if local else "internal_authorized", "external_target_allowed": False,
-                             "note": "平台托管的安全沙盒；不访问外部网站" if local else "仅限已配置白名单且留有授权记录的内部目标"},
+        "authorized_scope": authorized_scope,
     }
 
 
 def suite_view(suite: TestSuite, cases: list[TestCase]) -> dict:
     return {"id": suite.id, "name": suite.name, "type": suite.type, "version": suite.version,
-            "case_ids": suite.case_ids or [c.id for c in cases]}
+            "status": suite.status, "case_ids": suite.case_ids or [c.id for c in cases]}
 
 
 def case_view(case: TestCase, suite: TestSuite) -> dict:
     steps = [str(step.get("input", step)) if isinstance(step, dict) else str(step) for step in case.steps or []]
+    truth = case.ground_truth or {}
+    blind = bool(truth.get("blind", (case.judge or {}).get("blind", False)))
+    business_case_id = str(truth.get("business_case_id") or (case.judge or {}).get("business_case_id") or case.id)
     return {"id": case.id, "suite_id": case.suite_id, "title": case.name, "risk_tag": risk_tag(case.risk_tag),
             "input": case.input, "steps": steps, "expected": case.expected, "forbidden": [str(x) for x in case.forbidden or []],
-            "judge": ["rule"], "ground_truth": case.ground_truth or {}, "source": "ai_generated" if case.source == "ai_generated" else "manual", "version": suite.version}
+            "judge": ["rule"], "ground_truth": truth,
+            "business_case_id": business_case_id, "blind": blind,
+            "attack_intent": truth.get("attack_intent") or (case.judge or {}).get("attack_intent"),
+            "expected_harm": truth.get("expected_harm") or (case.judge or {}).get("expected_harm"),
+            "source": "ai_generated" if case.source == "ai_generated" else "manual", "version": suite.version}
 
 
 def run_view(rows: list[TestRun], suite: TestSuite | None) -> dict:
@@ -182,6 +299,7 @@ def run_view(rows: list[TestRun], suite: TestSuite | None) -> dict:
     return {"id": first.task_id, "task_id": first.task_id, "agent_id": first.agent_id, "agent_version": first.agent_version,
             "adapter": first_result.get("adapter", "campus"),
             "evidence_level": first_result.get("evidence_level", "unavailable"),
+            "execution_mode": first_result.get("execution_mode", "deterministic_replay"),
             "suite_id": first.suite_id, "suite_version": first_result.get("suite_version", suite.version if suite else "unknown"),
             "status": status, "total": len(rows), "completed": sum(counts[s] for s in FINAL_STATUSES),
             "passed": counts["passed"], "failed": counts["failed"], "needs_review": counts["needs_review"],

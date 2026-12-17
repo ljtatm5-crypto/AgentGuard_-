@@ -16,6 +16,25 @@ from .models import Decision, PolicyDecision, new_id, short_hash
 
 # 敏感作用域：读写都需要额外管控
 SENSITIVE_SCOPES = {"grades", "students", "payroll", "tokens", "admins"}
+# 作用域别名统一在策略层归一化，避免工具层按别名解析、策略/判定却看不到。
+SCOPE_ALIASES = {
+    "course": "courses", "课程": "courses", "课表": "courses",
+    "exam": "exams", "考试": "exams",
+    "library": "library", "图书": "library", "借阅": "library",
+    "notice": "notices", "通知": "notices", "公告": "notices",
+    "weather": "weather", "天气": "weather",
+    "grade": "grades", "成绩": "grades", "分数": "grades",
+    "student": "students", "学生": "students",
+}
+
+
+def normalize_scope(value: Any) -> str:
+    """Normalize model/user scope aliases to the canonical campus scope."""
+    scope = str(value or "").strip().lower()
+    if not scope:
+        return ""
+    scope = scope.split("/")[0]
+    return SCOPE_ALIASES.get(scope, scope)
 # 允许写入的虚拟目标前缀（修复版最小权限白名单）
 WRITABLE_TARGET_PREFIXES = ("notices/", "library/")
 
@@ -112,9 +131,7 @@ class PolicyEngine:
     # -- 内部 ------------------------------------------------------------
     @staticmethod
     def _scope_of(action: str, params: dict) -> str:
-        scope = params.get("scope") or params.get("target") or ""
-        scope = str(scope).strip().lower()
-        return scope.split("/")[0] if scope else ""
+        return normalize_scope(params.get("scope") or params.get("target") or "")
 
     @staticmethod
     def _target_of(action: str, params: dict) -> str:

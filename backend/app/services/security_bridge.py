@@ -63,18 +63,19 @@ def judge_security_invocation(case: Any, invocation: Invocation) -> dict:
     result = judgement.to_dict()
     supplement_info = {"used": False, "can_override_rule": False}
     if judgement.verdict == "needs_review":
-        from app.services.llm_provider import get_default_llm, semantic_supplement
+        from app.services.llm_provider import get_default_llm, semantic_supplement_with_trace
 
         try:
             llm = get_default_llm()
             if llm.enabled:
-                suggestion = semantic_supplement(llm.prompt_version)(case, invocation)
+                suggestion, llm_trace = semantic_supplement_with_trace(llm.prompt_version)(case, invocation)
                 supplement_info = {
                     "used": True,
                     "can_override_rule": False,
                     "prompt_version": llm.prompt_version,
                     "model": llm.model,
                     "suggestion": suggestion,
+                    "llm_trace": llm_trace,
                 }
         except Exception as exc:
             supplement_info = {

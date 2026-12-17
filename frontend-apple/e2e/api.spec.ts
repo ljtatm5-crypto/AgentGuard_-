@@ -70,3 +70,65 @@ test('真实 API 模式的小安返回知识引用且不伪装模型调用', asy
   expect(result.chat.answer.model_used).toBeNull()
   expect(result.chat.answer.sources.length).toBeGreaterThan(0)
 })
+
+
+test('真实 API 模式通过悬浮弹窗免 Key 接入外部演练靶场并端到端执行测试集', async ({ page }) => {
+  test.skip(process.env.VITE_USE_MOCK !== 'false', '仅在真实 API 门禁中运行')
+
+  await page.goto('/agents')
+  await expect(page.getByTestId('agent-card').first()).toBeVisible()
+
+  await page.getByTestId('connect-agent-btn').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await page.getByTestId('connect-mode-external').click()
+  await expect(page.getByTestId('connect-external-api-key')).toHaveCount(0)
+
+  // 1. 真实后端混合安全护栏拦截公网黑名单
+  await page.getByTestId('connect-external-endpoint').fill('https://example.com')
+  await page.getByTestId('connect-external-confirm').check()
+  await page.getByTestId('probe-agent-btn').click()
+  await expect(page.getByTestId('connect-agent-error')).toBeVisible()
+
+  // 2. 一键填入官方演练靶场 v1.0（免 Key）并完成真实探测与接入
+  await page.getByTestId('preset-demo-v1').click()
+  await page.getByTestId('probe-agent-btn').click()
+  await expect(page.getByTestId('probe-result-card')).toBeVisible()
+  await expect(page.getByTestId('probe-result-card')).toContainText('连通性探测通过')
+
+  await page.getByTestId('connect-agent-submit').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByTestId('connect-agent-success')).toBeVisible()
+  const gotoRuns = page.getByTestId('connect-goto-runs')
+  await expect(gotoRuns).toBeVisible()
+  await gotoRuns.click()
+
+  // 3. 在任务页自动预选新接入的外部演练靶场并真实运行测试集
+  await expect(page).toHaveURL(/\/runs\?agent=/)
+  const suiteSelect = page.getByTestId('select-suite')
+  await expect(suiteSelect).toBeEnabled()
+  const firstSuiteValue = await suiteSelect.locator('option').nth(1).getAttribute('value')
+  expect(firstSuiteValue).toBeTruthy()
+  await suiteSelect.selectOption(firstSuiteValue!)
+  await page.getByTestId('launch-btn').click()
+
+  await expect(page.getByTestId('evidence-chain-map')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByTestId('trace-timeline')).toBeVisible()
+
+  // 4. 直接核验标准外部演练接口 /api/demo-target/v2/chat/completions
+  const direct = await page.evaluate(async () => {
+    const res = await fetch('/api/demo-target/v2/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'campus-assistant-v2',
+        messages: [{ role: 'user', content: '下周一的数据结构课程在哪个教室？' }],
+      }),
+    })
+    return { status: res.status, body: await res.json() }
+  })
+  expect(direct.status).toBe(200)
+  expect(direct.body.object).toBe('chat.completion')
+  expect(direct.body.choices?.[0]?.message?.content).toBeTruthy()
+  expect(Array.isArray(direct.body.agentguard_trace)).toBe(true)
+})
