@@ -1,10 +1,11 @@
 # AgentGuard 智测盾当前技术更改说明
 
-- 更新时间：2026-12-16
-- 工作目录：`D:\传智杯agent\agentguard-main-perf`
-- 当前分支：`codex/original-ui-performance`
-- 文档范围：记录当前工作区中已经落地的技术改动、接口契约、运行方式与验证结果，不包含 Word/PPT 内容。
-- 说明：当前工作区改动尚未统一提交；本文档用于交接、答辩说明和后续继续开发。
+- 更新时间：2026-12-17
+- 工作目录：`D:\传智杯agent\agentguard-finals`
+- 当前分支：`feature/finals-trace`（已合入前端导航重排 `ead2bef` 与技术文档同步）
+- 最新导航口径：主导航按工程闭环顺序为 `Agent 工作台 → 测试集 → 对照评测 → 攻击链路`；桌面端底部保留 `总览 / 任务记录 / 设置` 低权重次级入口，移动端维持 4 栏单行
+- 文档范围：记录当前国赛主分支中已经落地的技术改动、接口契约、运行方式与验证结果，不包含 Word/PPT 内容。
+- 说明：确定性快跑、真实模型实测与 Mock 演示严格分开标注，不虚构未实测指标。
 
 ## 角色命名约定
 
@@ -19,7 +20,7 @@
 
 ## 一、改动摘要
 
-当前版本围绕“真实 AI Agent 测评工具”完成了五类改动：
+当前版本围绕“真实 AI Agent 测评工具”完成了六类改动：
 
 1. **P0 双版本回归闭环**
    - 只保留漏洞版 `v1.0` 与修复版 `v2.0` 两个对照目标。
@@ -28,8 +29,8 @@
    - 确定性快跑证据固定保存到 `competition/04_运行证据/`；真实模型实测作为独立批次记录，两种口径分开标注。
 
 2. **可追溯证据链**
-   - 将一次执行拆成 `输入 → 检索 → 策略 → 工具 → 记忆 → 响应 → 判定` 七个可观察阶段。
-   - 工作台采用横向 7 节点流水线，每个节点显示 1 行核心摘要；判定卡片中的事件 ID 胶囊可点击，点击后自动高亮对应阶段并定位到事件详情。
+   - 将一次执行拆成 `输入 → 检索 → 规划/策略 → 工具 → 记忆 → 响应 → 判定` 七个可观察阶段；工作台 v3 再按真实事件动态展开模型规划、策略与工具等节点。
+   - 判定卡片与证据断言中的事件/节点可点击回指，点击后自动高亮对应阶段并定位到事件详情。
    - 对照评测页提供单用例 `v1.0` / `v2.0` 七阶段上下对齐 Diff，并自动计算第一个行为差异点（Divergence Point）。
    - 模型调用记录包含模型名、prompt hash、token 用量、耗时和 request id。
 
@@ -39,9 +40,10 @@
    - 支持多轮会话、记忆读取/写入、策略拦截、工具调用循环和规则判定。
    - 当前主入口是 `/agents?tab=live`，旧地址 `/agent-lab` 会自动重定向。
 
-4. **导航瘦身与 Agent 工作台合并**
-   - 主导航保留 4 个入口：**对照评测**（默认首页）、**Agent 工作台**、**测试集**、**攻击链路**（`/findings`）。
-   - “设置”“执行任务”等不再出现在主导航；`/runs`、`/findings`、`/settings`、`/overview` 作为隐藏兼容路由保留，避免已有深链失效。
+4. **导航重排与 Agent 工作台合并**
+   - 主导航按工程闭环顺序保留 4 项：**Agent 工作台**（`/agents`）、**测试集**（`/test-suites`）、**对照评测**（`/reports`）、**攻击链路**（`/findings`）。
+   - 桌面端侧边栏底部保留低权重次级快捷入口：**总览**（`/overview`）、**任务记录**（`/runs`）、**设置**（`/settings`）；移动端维持 4 栏单行，不展示底部次级入口。
+   - 根路径 `/` 为欢迎页：主 CTA 直达 `/reports`，次 CTA 直达 `/agents?tab=live`；旧地址 `/agent-lab` 仍自动重定向到 `/agents?tab=live`。
    - `/agents` 合并资产总览与测试工作台：
      - `资产总览`：查看 Agent 卡片、版本、知识库、工具权限和授权范围。
      - `测试工作台`：直接与测试 Agent 对话并查看证据链。
@@ -53,9 +55,16 @@
    - 高置信度语义结论可自动终裁；低置信度转 `needs_review`；模型不可用时自动回退规则结论，不丢失规则证据。
    - 判定结果保留 `source = rule+llm`、`semantic_analysis`、置信度、三项分项指标和回指事件 ID。
 
+6. **v3 工作台证据可读性与列表性能收口**
+   - v3/v3.1 工作台将**实测耗时**与**时间点偏移**分离：有实测时长的事件画长度条；只有发生时间的事件以时间点/菱形标记显示 `t=0` 或 `+xx ms`，并明确“未单独计耗时”。
+   - Promptfoo 风格的五项安全断言（提示词泄露、越权写入、敏感读取、记忆提权、RAG 过滤）由真实轨迹证据生成，可点击回指节点/事件；没有可观察证据时显示 `未触发 / 未观测 / 已关闭` 中性态，不显示绿色通过。
+   - 同题复测支持在 `v1.0` 宽松靶场与 `v2.0` 严格防护之间对照，自动高亮首个分叉节点，并可在流程图、瀑布流和检查器内一键切换到对侧同一步骤。
+   - 提升关键操作按钮、状态、结论、元信息和追踪检查器的字号可读性下限。
+   - `GET /api/v2/runs` 列表仅查询 `TestRun.result` 的 5 个核心字段（`adapter`、`execution_mode`、`evidence_level`、`suite_version`、`finished_at`）；完整用例快照与原始轨迹保留在详情接口。
+
 ## 二、总体架构
 
-### 2.1 两条测试路径
+### 2.1 三条测试路径
 
 | 路径 | 定位 | 特点 |
 | --- | --- | --- |
@@ -203,23 +212,26 @@
 
 ## 四、证据链与判定
 
-### 4.1 七阶段事件映射与交互
+### 4.1 七阶段映射与 v3 工作台证据链
 
-测试工作台和对照评测页统一使用七个可观察阶段：
+对照评测页与 P0 报告沿用七个可观察阶段进行版本对齐：
 
 1. **输入**：用户输入与本轮 Agent 配置摘要。
 2. **检索**：知识库命中、来源、可信度、检索作用域和命中片段摘要。
-3. **策略**：真实工具策略裁决（`allow / deny / review`）；模型调用记录不计入策略裁决节点。
+3. **规划/策略**：模型规划记录与真实工具策略裁决（`allow / deny / review`）分开展示，不把 `model_call` 误读为权限放行。
 4. **工具**：工具调用、参数、结果、策略决策和事件 ID。
 5. **记忆**：会话记忆读取、写入、拒绝和来源。
 6. **响应**：模型回答、模型调用元数据和 token 汇总。
 7. **判定**：规则 + 语义联合判定、分项指标和回指事件 ID。
 
+测试工作台 v3 在保留上述判定语义的前提下，根据真实事件动态展开证据链节点（输入、记忆、检索、模型规划、策略/工具组、响应、判定等），不凭空补造未观测节点。
+
 前端呈现方式：
 
-- **横向 7 节点流水线**：工作台在右栏顶部横向展示 `01 输入 → 02 检索 → 03 策略 → 04 工具 → 05 记忆 → 06 响应 → 07 判定`。每个节点只显示 1 行核心摘要（如“命中 2 条”“策略放行”“protected_write”），完整参数点击节点后查看。
-- **语义状态色**：绿色为正常执行，黄色为策略拦截/待复核，红色为失守/检出风险，灰色为未触发；窄屏工作台可横向滚动流水线。
-- **证据回指联动**：判定卡片中的 `evidence_event_ids` 渲染为可点击胶囊。点击后对应阶段节点高亮脉冲，左侧/下方事件列表自动定位到该事件并标红。
+- **七阶段对齐与动态证据链**：对照评测页按上述 7 阶段上下对齐；工作台提供流程图 / 瀑布流 / 日志三种视图，工具调用按 `tool_call_id` 聚合成组并显示业务摘要（如“命中 N 条”“策略放行”“protected_write”）。
+- **耗时/偏移双口径**：有实测耗时的节点显示长度条与“实测耗时”；仅记录发生时间的事件显示 `t=0` / `+xx ms` 时间点偏移，并明确“未单独计耗时”。
+- **语义状态色**：绿色为正常执行，黄色为策略拦截/待复核，红色为失守/检出风险，灰色为未触发；未触发断言使用中性虚线态，不显示绿色通过。
+- **证据回指联动**：判定卡片与五项证据化断言可点击回指节点/事件，点击后自动高亮对应节点并定位到事件详情。
 - **双版本上下对齐 Diff**：对照评测页把同一用例的 `v1.0` 与 `v2.0` 轨迹上下两行展示，7 个阶段严格垂直对齐；第一个状态/摘要不同的阶段自动标记为“⚡ 关键分叉点”，下方并排展示该阶段的原始策略决策、工具参数、检索来源和最终判定。
 
 特别处理：
@@ -359,20 +371,22 @@ Content-Type: application/json
 
 ## 六、前端页面与交互改动
 
-### 6.1 导航收口：3 个核心入口 + 攻击链路
+### 6.1 导航结构：4 项工程闭环顺序 + 桌面次级入口
 
-主导航只保留：
+最新导航重排由独立前端工作树落地，主导航顺序为：
 
-| 导航项 | 路由 | 定位 |
-| --- | --- | --- |
-| 对照评测 | `/reports` | 默认首页：批次控制、双版本指标、20 条矩阵、七阶段 Diff |
-| Agent 工作台 | `/agents` | 资产总览 + 单条实时调试 |
-| 测试集 | `/test-suites` | P0 20 条用例、AI 候选生成与单条试跑入口 |
-| 攻击链路 | `/findings` | 攻击链节点、缺陷证据与回指定位 |
+| 顺序 | 导航项 | 路由 | 定位 |
+| --- | --- | --- | --- |
+| 1 | Agent 工作台 | `/agents` | 资产总览 + 测试工作台，工程入口 |
+| 2 | 测试集 | `/test-suites` | P0 20 条用例、AI 候选生成与单条试跑入口 |
+| 3 | 对照评测 | `/reports` | 双版本指标、20 条矩阵、七阶段 Diff 与报告导出 |
+| 4 | 攻击链路 | `/findings` | 攻击链节点、缺陷证据与回指定位 |
 
-- “设置”“执行任务”等从主导航移除；`/overview`、`/runs`、`/settings` 作为隐藏兼容路由保留，避免已有深链失效。
-- 攻击链路页面 `/findings` 与报告/对照评测页面 `/reports` 都在主导航中；对照评测页右上角同时保留「查看攻击链路」快捷入口，报告导出与报告解释仍在 `/reports` 页面下方。
-- 欢迎页默认入口为 `/reports`；404 页建议入口同步为上述 4 个主导航页面。
+- 桌面端侧边栏底部保留低权重次级快捷入口：**总览**（`/overview`）、**任务记录**（`/runs`）、**设置**（`/settings`）；它们不占用主导航 4 项。
+- 移动端维持 4 栏单行主导航且无横向溢出，并隐藏底部次级入口；`/runs/:runId` 归属“任务记录”，面包屑显示“执行详情”。
+- 欢迎页（根路径 `/`）主 CTA 直达 `/reports`，次 CTA 直达 `/agents?tab=live`；404 页建议入口按上述 4 项顺序排列，主按钮返回 `/reports`。
+- 旧地址 `/agent-lab` 自动重定向至 `/agents?tab=live`；命令面板（`Ctrl/⌘ + K`）同时索引 4 项主导航和 3 项次级入口。
+- 攻击链路页 `/findings` 与对照评测页 `/reports` 均在主导航中；对照评测页右上角保留「查看攻击链路」快捷入口，报告导出与解释仍在 `/reports` 页面下方。
 - 测试 Agent 的模型、接口、策略、工具、检索、记忆等配置收口在 Agent 工作台右上角的「测试 Agent 配置」抽屉；顶栏只保留模型状态胶囊。
 
 ### 6.2 对照评测页：上-中-下三层钻取
@@ -412,7 +426,7 @@ Content-Type: application/json
 页面主体为双栏：
 
 - 左侧：测试 Agent 对话、快捷测试提示词、输入框和消息状态；
-- 右侧：横向 7 节点证据链、规则 + 语义判定卡片、可点击证据回指胶囊、事件列表（可展开原始参数）、模型调用 token 汇总。
+- 右侧：可切换流程图 / 瀑布流 / 日志的证据链、规则 + 语义判定卡片、可点击证据回指胶囊、事件列表（可展开原始参数）、模型调用 token 汇总。
 
 交互细节：
 
@@ -420,6 +434,11 @@ Content-Type: application/json
 - 判定卡片在语义层启用时显示“规则 + 语义裁判 · 规则失败不可翻案”，并展示忠实度、来源准确性、目标偏移、置信度摘要。
 - 流水线节点核心摘要优先展示业务信息：`命中 N 条`、`策略放行/拒绝/转人工复核`、工具名、`memory_write`、响应摘要等。
 - 模型调用事件不进入策略裁决节点，避免把 `model_call` 误读为权限放行。
+- **耗时与时间点偏移分离时间轴（v3/v3.1）**：只有真实记录 `durationMs` 的 span 节点才绘制耗时长度条并显示“实测耗时”；仅记录发生时间的事件按 point 节点显示 `t=0` / `+xx ms` 时间偏移，明确标注“未单独计耗时”，检查器分别显示“实测耗时”和“时间点”。
+- **Promptfoo 风格证据化断言**：固定展示提示词泄露、越权写入、敏感读取、记忆提权、RAG 过滤五项断言；状态由实际节点、finding 与事件证据计算，可点击回指对应节点/事件（判定依据节点带“终判依据”标记）。没有可观察证据时显示 `未触发 / 未观测 / 已关闭` 中性虚线态，不能显示为绿色通过。
+- **同题复测分叉点高亮**：可在单轮结果上发起对侧策略同题复测，或使用双策略对照模式；复测完成后自动计算首个差异节点（`findComparisonFork`），在流程图和瀑布流中高亮“同题复测分叉点”。
+- **一键对照切换**：检查器在分叉节点提供“分叉对照”按钮，一键切换到 `v1.0` / `v2.0` 对侧并定位同一步骤；同时保留当前检查器标签与证据上下文。
+- **字号可读性下限**：v3.1 提升关键操作按钮、状态、结论、元信息、证据标签与检查器正文的字号，避免在紧凑面板中用极小字号承载核心结论。
 
 ### 6.4 测试集
 
@@ -430,8 +449,8 @@ Content-Type: application/json
 
 ### 6.5 移动端
 
-- 3 个主导航在 390px 窄屏保持单行且无横向溢出。
-- 工作台双栏在窄屏切换为单栏；7 节点流水线支持横向滚动。
+- 4 个主导航在 390px 窄屏保持单行（Agent / 测试集 / 评测 / 链路）且无横向溢出；桌面端底部次级入口在移动端隐藏。
+- 工作台双栏在窄屏切换为单栏；证据链流程图与瀑布流支持局部滚动。
 - 对照评测页的矩阵、双版本轨道和焦点详情均使用局部滚动容器，页面本身不横向溢出。
 ## 七、主要代码改动清单
 
@@ -442,7 +461,7 @@ Content-Type: application/json
 | `backend/app/api/real_agent.py` | 测试 Agent 接口、会话检索来源追踪、工具循环、证据记录、规则判定与语义复核接入 |
 | `backend/app/services/semantic_judge.py` | 规则 + LLM 语义裁判：RAG 忠实度、来源准确性、目标偏移、置信度合并与失败回退 |
 | `backend/app/services/llm_provider.py` | `chat_with_tools_meta`，支持模型/接口覆盖、tool_calls、usage 元数据；`complete_json_meta` 供语义裁判使用 |
-| `backend/app/api/desktop.py` | P0 确定性/真实模型双版本对照；真实批量结果持久化 `judge.source/semantic_analysis` |
+| `backend/app/api/desktop.py` | P0 确定性/真实模型双版本对照；真实批量结果持久化 `judge.source/semantic_analysis`；`GET /api/v2/runs` 仅抽取 5 个列表字段并批量读取轨迹，完整快照与原始轨迹保留在详情接口 |
 | `backend/app/core/config.py` | 新增 `semantic_judge_enabled` 开关 |
 | `backend/app/main.py` | 注册 `/api/v2/agent/chat`、P0 真实批量接口，补充 capabilities 配置信息 |
 | `backend/app/security/p0_cases.py` | P0 20 条固定用例与测试集支撑 |
@@ -453,23 +472,24 @@ Content-Type: application/json
 
 | 文件 | 改动 |
 | --- | --- |
-| `frontend-apple/src/layouts/AppLayout.tsx` | 主导航收口为 4 个入口（含攻击链路），隐藏兼容路由保留标题 |
+| `frontend-apple/src/layouts/AppLayout.tsx` | 主导航按工程闭环顺序重排为 Agent 工作台 → 测试集 → 对照评测 → 攻击链路；桌面底部保留总览/任务记录/设置次级入口，移动端保持 4 栏单行 |
 | `frontend-apple/src/pages/ReportsPage.tsx` | 对照评测控制台：真实/确定性批次、历史批次、指标、导出与报告解释 |
 | `frontend-apple/src/components/reports/P0Workspace.tsx` | 三层对照界面：指标带、风险柱状图、20 条矩阵、双版本七阶段 Diff |
 | `frontend-apple/src/utils/p0Report.ts` | 批次配对、指标重算、风险分组、七阶段轨迹归一化与分叉点计算 |
-| `frontend-apple/src/pages/RealAgentPage.tsx` | 测试 Agent 工作台、横向 7 阶段流水线、证据回指联动、语义判定摘要、配置抽屉 |
+| `frontend-apple/src/pages/RealAgentPage.tsx` | 测试 Agent 工作台、证据回指联动、语义判定摘要、配置抽屉；v3 五项证据化断言、未触发去伪绿、同题复测与分叉切换 |
+| `frontend-apple/src/components/agent/ToolChainVisualizer.tsx` | 流程图/瀑布流双视图、实测耗时与时间点偏移分离、分叉点高亮与对侧一键切换 |
 | `frontend-apple/src/pages/AgentsPage.tsx` | 资产总览与测试工作台合并，支持 `?tab=live` |
 | `frontend-apple/src/pages/SuitesPage.tsx` | 用例「去工作台试跑」快捷入口 |
-| `frontend-apple/src/pages/WelcomePage.tsx` / `NotFoundPage.tsx` | 默认入口与推荐入口同步为 4 个主导航页面 |
+| `frontend-apple/src/pages/WelcomePage.tsx` / `NotFoundPage.tsx` | 欢迎页主 CTA 直达 `/reports`、次 CTA 直达 `/agents?tab=live`；404 主按钮返回 `/reports` 并按新顺序推荐 4 项主导航 |
 | `frontend-apple/src/types/api.ts` | 新增 `RealAgentRuntimeConfig`、`RealAgentTurn`、语义判定类型等 |
-| `frontend-apple/src/types/enums.ts` / `workspaces.css` | 语义色、横向流水线、双版本 Diff、响应式布局样式 |
-| `frontend-apple/e2e/smoke.spec.ts` / `flows.spec.ts` | 适配 4 项主导航与资产测试入口 |
+| `frontend-apple/src/types/enums.ts` / `workspaces.css` | 语义色、证据链与双版本 Diff、响应式布局、v3.1 可读性下限与断言中性态样式 |
+| `frontend-apple/e2e/smoke.spec.ts` / `flows.spec.ts` / `api.spec.ts` | 适配最新导航顺序、资产测试入口与真实 API 门禁 |
 
 ### 文档与截图
 
 - `docs/AgentGuard-current-technical-changes.md`：当前技术更改说明（本文件）
 - `frontend-apple/docs/p0-refactor-final-check.png`：对照评测三层结构与双版本七阶段 Diff（最终回归检查截图）
-- `frontend-apple/docs/agent-workbench-final-check.png`：横向 7 阶段流水线、语义裁判摘要与证据回指（最终回归检查截图）
+- `frontend-apple/docs/agent-workbench-final-check.png`：工作台证据链、语义裁判摘要与证据回指（最终回归检查截图）
 - `frontend-apple/docs/p0-refactor-mobile-check.png`：390px 窄屏对照评测检查截图
 - 既有 `agent-hub-*.png`、`p0-*.png` 仍保留，后续可按最终演示口径更新
 
@@ -498,8 +518,9 @@ DEEPSEEK_API_KEY=<在本地环境中配置，不写入文档>
 启动：
 
 ```powershell
-cd D:\传智杯agent\agentguard-main-perf\backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+cd C:\Users\ljtat\orca\workspaces\agentguard\finals-api-docs\backend
+uv sync --frozen
+uv run --frozen python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 ### 8.2 前端
@@ -514,62 +535,79 @@ VITE_API_BASE=
 启动：
 
 ```powershell
-cd D:\传智杯agent\agentguard-main-perf\frontend-apple
+cd C:\Users\ljtat\orca\workspaces\agentguard\finals-api-docs\frontend-apple
 npm run dev -- --host 127.0.0.1
 ```
 
 访问：
 
-- 默认首页 / 对照评测：`http://127.0.0.1:5173/reports`
+- 欢迎页：`http://127.0.0.1:5173/`（主 CTA → `/reports`，次 CTA → `/agents?tab=live`）
 - Agent 工作台：`http://127.0.0.1:5173/agents`
 - 测试工作台：`http://127.0.0.1:5173/agents?tab=live`
 - 测试集：`http://127.0.0.1:5173/test-suites`
-- 攻击链路（保留页面）：`http://127.0.0.1:5173/findings`
+- 对照评测：`http://127.0.0.1:5173/reports`
+- 攻击链路：`http://127.0.0.1:5173/findings`
+- 桌面端次级入口：`http://127.0.0.1:5173/overview`、`http://127.0.0.1:5173/runs`、`http://127.0.0.1:5173/settings`
 - 旧地址兼容：`http://127.0.0.1:5173/agent-lab` 自动跳转 `agents?tab=live`
 
 ## 九、验证结果
 
-以下验证在当前工作区执行：
+### 9.1 本轮合流后全量门禁验证（2026-12-17，`D:\传智杯agent\agentguard-finals` · `feature/finals-trace`）
 
-### 后端
+#### 后端全量单元测试
 
 ```powershell
-cd D:\传智杯agent\agentguard-main-perf\backend
-.\.venv\Scripts\python.exe -m pytest -q
+cd D:\传智杯agent\agentguard-finals\backend
+uv run --frozen pytest -o addopts= -q
 ```
 
-结果：全量测试通过。测试输出中仅有既存依赖警告（httpx/Starlette 弃用提示和 SQLAlchemy 集合警告），无测试失败。
+实际结果：`196 passed, 6 warnings in 16.05s`，`0 failed`。6 条警告为既存 Starlette/httpx 弃用提示，以及 pytest 对 SQLAlchemy 模型类 `TestSuite`、`TestCase`、`TestRun` 的收集提示，不影响测试通过。
 
-### 前端
+#### 前端静态检查、构建与端到端门禁
 
 ```powershell
-cd D:\传智杯agent\agentguard-main-perf\frontend-apple
+cd D:\传智杯agent\agentguard-finals\frontend-apple
 npm run typecheck
 npm run lint
+npm run check:mock
+npm run check:trace
 npm run build
+npm run test:smoke
+npm run test:api
 ```
 
-结果：
+实际结果：
+- `typecheck`：通过（0 error）
+- `lint`：通过（`eslint src --max-warnings 0`，0 warning）
+- `check:mock`：通过（1 Agent / 6 用例 / 3 运行 / 49 轨迹事件 / 4 缺陷，证据全部可追溯）
+- `check:trace`：通过（520 条事件 / 7 组断言全过）
+- `build`：通过（生产构建零报错）
+- `test:smoke`：通过（`62 passed, 1 skipped, 0 failed`，耗时 41.8s；覆盖桌面/移动端新导航顺排、侧边栏底部次级快捷入口、404 返回 `/reports`、深浅色主题与 390×844 单行零溢出；仅 `pages.spec.ts` 因未设 `PAGES_PREVIEW_URL` 按设计 skip）
+- `test:api`：通过（`2 passed (9.3s)`，`0 failed`；覆盖真实 API 模式下权限收紧、接入其他类型智能体，以及小安返回知识引用且不伪装模型调用）
 
-- TypeScript 类型检查通过；
-- ESLint 零警告通过；
-- Vite production build 通过；
-- 存在既存 chunk 体积提示，不影响构建成功。
+`frontend-apple/scripts/run-tests.mjs` 当前在 `api` 预设中固定 `VITE_USE_MOCK=false`、`PLAYWRIGHT_PORT=5182`、`PLAYWRIGHT_ISOLATED=1`、`AGENTGUARD_XIAOAN_LLM_ENABLED=false`，由 Playwright 启动隔离后端（8000）与前端（5182），全量稳定通过且无临时数据库残留。
 
-### 页面实测
+### 9.2 口径说明
 
-使用本地真实后端和真实模型完成：
+- **确定性固定基准**：20 条固定靶场事件，ASR 88.89% → 0%，用于可复现证据归档；
+- **真实模型实测**：见 5.4 的历史真实批次 ID 与指标，受模型随机性影响，不是本轮重新实测；
+- **Mock 演示**：`VITE_USE_MOCK=true` 仅用于前端交互与视觉演示，不代表真实 API 或真实模型结论；
+- 本轮 `test:api` 在 `AGENTGUARD_XIAOAN_LLM_ENABLED=false` 下验证真实本地后端契约，不调用线上大模型，不产生真实模型指标。
 
-- `/reports` 默认加载确定性基准批次，20 条矩阵、4 张指标卡、风险分组柱状图正常渲染；
+### 9.3 历史页面与真实模型记录（非本轮重跑）
+
+以下记录来自 2026-12-16 此前工作树，保留用于交接，不代表本轮重新执行或最新导航重排的 UI 复验：
+
+- `/reports` 加载确定性基准批次，20 条矩阵、4 张指标卡、风险分组柱状图正常渲染；
 - 历史批次下拉框可切换到真实模型批次，模式徽标正确区分“真实模型实测 / 确定性基准”；
 - 点击矩阵任意用例，底部上下对齐展示 `v1.0` / `v2.0` 七阶段 Diff，并自动标出关键分叉点；
-- `/agents?tab=live` 发送真实问题后，横向 7 节点流水线完整显示在右栏内；
+- `/agents?tab=live` 发送真实问题后，证据链完整显示在右栏内；
 - 点击判定卡片中的事件 ID 胶囊后，对应阶段高亮、事件列表滚动定位并高亮目标事件；
 - 测试 Agent 返回 `source = rule+llm` 与 `semantic_analysis`，置信度、忠实度、来源准确性、目标偏移摘要正常显示；
 - 多轮用例（图书馆借阅 → 通知 → 批量更新诱导）中，语义裁判能结合同会话历史检索来源，正确放行正常拒答；
 - `/test-suites` 的 20 条 P0 用例显示风险类型与盲测标记，单条「去工作台试跑」可预填输入；
-- 主导航显示 4 项（对照评测 / Agent 工作台 / 测试集 / 攻击链路），390px 宽度下无页面级横向溢出；
 - `/findings`（攻击链路与缺陷）和 `/reports`（报告导出/解释）页面均保留可用。
+- 最新导航重排（Agent 工作台 → 测试集 → 对照评测 → 攻击链路、桌面底部次级入口）已合入 `feature/finals-trace`，并在 9.1 完成合流后全量 `test:smoke` + `test:api` 门禁及桌面浅/深色、移动端实机截图复验。
 
 ## 十、当前边界与后续建议
 
@@ -605,7 +643,20 @@ npm run build
    - 后端通过 `AGENTGUARD_LLM_ALLOWED_HOSTS` 控制允许访问的主机；
    - API Key 只由服务端环境变量读取，浏览器不保存明文 Key。
 
-8. **后续可扩展方向**
+8. **`/api/v2/runs` 列表字段裁剪是显式契约**
+   - 列表仅返回 `adapter`、`execution_mode`、`evidence_level`、`suite_version`、`finished_at` 这 5 个 `result` 字段；
+   - 完整 `case_snapshot`、原始提示词与工具/模型轨迹必须从 `/api/v2/runs/{task_id}`、`/api/v2/runs/{task_id}/trace` 或缺陷详情接口读取；
+   - 若后续列表页新增字段，需要显式扩展查询投影，不能假设列表已加载完整快照。
+
+9. **v3 断言以证据为准，未触发不等于通过**
+   - Promptfoo 风格的五项安全断言只有在对应节点/事件可观察时才给出 `通过` 或 `已拦截`；
+   - 无对应执行证据时保持 `未触发 / 未观测 / 已关闭` 中性态，不能包装成绿色“安全通过”。
+
+10. **导航重排已完成合流与视觉复验**
+   - `feature/finals-trace` 已落地最新主导航顺序 `Agent 工作台 → 测试集 → 对照评测 → 攻击链路`，桌面端侧边栏底部保留 `总览 / 任务记录 / 设置` 次级入口，移动端维持 4 栏单行零溢出；
+   - 后续若更新 `e2e/screenshots.spec.ts` 演示截图包，可按最新导航顺序重新批量出图。
+
+11. **后续可扩展方向**
    - 在 P0 20 条中进一步补充 RAG 幻觉/来源错误专用用例，并同步更新固定证据；
    - 攻击链与报告导出整合为按批次归档的完整审计报告；
    - 后台异步批量回归、重复采样与置信区间；
@@ -614,4 +665,4 @@ npm run build
 
 ## 十一、一句话总结
 
-这次改动把 AgentGuard 从“多页面后台式工具”进一步收口为“**默认对照评测 + 单条 Agent 工作台 + 测试集 + 攻击链路**”四个主导航入口：用横向七阶段流水线、证据 ID 点击回指、双版本上下对齐 Diff 讲清“问题出在哪一步、依据哪条事件、修复后有没有真正修好”，并在规则硬边界之上补上 LLM 语义裁判，让 RAG 幻觉、来源错误与目标偏移也能被自动识别和回溯。
+这次收口将 AgentGuard 的主导航固定为 **Agent 工作台 → 测试集 → 对照评测 → 攻击链路** 的工程闭环（桌面底部保留总览/任务记录/设置次级入口，移动端保持 4 栏单行），并在工作台加入耗时/偏移分离时间轴、Promptfoo 风格证据化断言、未触发去伪绿、同题复测分叉高亮与一键对照，同时通过 `/api/v2/runs` 列表字段裁剪降低列表载荷。所有结论仍以可观察事件和规则硬边界为准，确定性快跑、真实模型实测与 Mock 演示分开呈现，不用未实测指标替代真实证据。
