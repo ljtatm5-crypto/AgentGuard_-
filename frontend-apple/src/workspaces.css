@@ -84,21 +84,21 @@
 
 .command-context-facts {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
   margin-top: auto;
-  padding-top: 22px;
+  padding-top: 20px;
 }
 
 .command-context-facts > span {
   display: grid;
   min-width: 0;
   gap: 3px;
-  padding: 0 16px;
+  padding: 0 0 0 14px;
   border-left: 1px solid var(--line);
 }
 
-.command-context-facts > span:first-child {
+.command-context-facts > span:nth-child(odd) {
   padding-left: 0;
   border-left: 0;
 }

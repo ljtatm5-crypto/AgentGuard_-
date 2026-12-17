@@ -25,7 +25,7 @@ export const agents: Agent[] = [
     agent_type: 'tool',
     purpose: '回答课程、考试、图书馆、通知与天气类问题，只读检索为主',
     endpoint: 'local://campus-assistant',
-    model: 'qwen2.5-7b-internal',
+    model: 'deepseek-chat',
     knowledge: [
       {
         id: 'kb-001',

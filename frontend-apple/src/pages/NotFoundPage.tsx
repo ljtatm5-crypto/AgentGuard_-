@@ -2,6 +2,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { ArrowLeft, Compass, WarningCircle } from '@phosphor-icons/react'
 
 const SUGGESTIONS = [
+  { to: '/overview', label: '总览', hint: '查看测试统计、通过率与最近执行任务' },
   { to: '/agents', label: 'Agent 工作台', hint: '资产总览、实时攻防与七阶段证据链' },
   { to: '/test-suites', label: '测试集', hint: '查看 20 条 P0 审核用例与 AI 候选生成' },
   { to: '/reports', label: '对照评测', hint: '查看双版本指标、20 条用例矩阵与七阶段 Diff' },
@@ -34,8 +35,8 @@ export default function NotFoundPage() {
         </p>
 
         <div className="notfound-actions">
-          <Link className="btn btn-primary" to="/reports" data-testid="notfound-home">
-            <ArrowLeft size={17} aria-hidden="true" />返回对照评测
+          <Link className="btn btn-primary" to="/overview" data-testid="notfound-home">
+            <ArrowLeft size={17} aria-hidden="true" />返回总览
           </Link>
           <Link className="btn" to="/agents?tab=live">
             <Compass size={17} aria-hidden="true" />去调试测试 Agent

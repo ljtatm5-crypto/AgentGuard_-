@@ -29,12 +29,17 @@ function selectState<T>(state: AsyncState<DashboardData>, select: (data: Dashboa
 
 export default function DashboardPage() {
   const dashboard = useAsync(() => api.getDashboard(), [], readDashboardSnapshot())
+  const capabilities = useAsync(() => api.getCapabilities(), [])
   const runs = { state: selectState(dashboard.state, (data) => data.runs), retry: dashboard.retry }
   const findings = { state: selectState(dashboard.state, (data) => data.findings), retry: dashboard.retry }
   const metrics = { state: selectState(dashboard.state, (data) => data.metrics), retry: dashboard.retry }
   const agents = { state: selectState(dashboard.state, (data) => data.agents), retry: dashboard.retry }
   const reduce = useReducedMotion()
   const currentAgent = agents.state.phase === 'ready' ? agents.state.data[0] : null
+  const caps = capabilities.state.phase === 'ready' ? capabilities.state.data : null
+  const displayModel = (caps?.real_agent_configured && caps.real_agent_model)
+    ? caps.real_agent_model
+    : caps?.real_agent_model || currentAgent?.model || 'deepseek-chat'
   return <div className="dashboard-page">
     <header className="page-head dashboard-head">
       <div>
@@ -63,11 +68,12 @@ export default function DashboardPage() {
               <span><small>智能体类型</small><strong>{currentAgent?.agent_type === 'rag' ? 'RAG 知识库' : currentAgent?.agent_type === 'tool' ? '工具调用' : currentAgent?.agent_type === 'workflow' ? '工作流' : currentAgent ? '对话型' : '多类型'}</strong></span>
               <span><small>规则判定</small><strong>{ruleRate.toFixed(0)}%</strong></span>
               <span><small>测试范围</small><strong>安全与行为</strong></span>
-              <span><small>执行模型</small><strong>{currentAgent?.model || '规则模拟器'}</strong></span>
+              <span><small>执行模型</small><strong title={displayModel}>{displayModel}</strong></span>
             </div>
             <div className="command-context-actions">
               <Link to="/agents" className="text-link">管理 Agent 资产 <ArrowRight size={16} /></Link>
               <Link to="/runs" className="text-link">查看执行任务 <ArrowRight size={16} /></Link>
+              <Link to="/settings" className="text-link">工作空间设置 <ArrowRight size={16} /></Link>
             </div>
           </MotionSurface>
 

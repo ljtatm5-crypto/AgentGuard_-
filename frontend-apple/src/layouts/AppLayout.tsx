@@ -29,21 +29,20 @@ const PAGE_PREFETCH: Record<string, () => Promise<unknown>> = {
 }
 
 const NAV = [
+  { to: '/overview', label: '总览', shortLabel: '总览', icon: SquaresFour, hint: '测试统计、核心指标与工作台总入口' },
   { to: '/agents', label: 'Agent 工作台', shortLabel: 'Agent', icon: Robot, hint: '资产总览、实时攻防与七阶段证据链' },
   { to: '/test-suites', label: '测试集', shortLabel: '测试集', icon: Stack, hint: '20 条 P0 审核用例与 AI 候选生成' },
   { to: '/reports', label: '对照评测', shortLabel: '评测', icon: ChartPieSlice, hint: '双版本回归、真实批量与证据对比' },
   { to: '/findings', label: '攻击链路', shortLabel: '链路', icon: Graph, hint: '攻击链节点、缺陷证据与回指定位' },
 ]
 
-const SECONDARY_NAV = [
-  { to: '/overview', label: '总览', icon: SquaresFour, end: true },
+const TOPBAR_SHORTCUTS = [
   { to: '/runs', label: '任务记录', icon: ClockCounterClockwise, end: false },
   { to: '/settings', label: '设置', icon: GearSix, end: true },
 ]
 
 const SEARCH_PAGES = [
   ...NAV,
-  { to: '/overview', label: '总览', icon: SquaresFour, hint: '测试统计与最近任务' },
   { to: '/runs', label: '执行任务', icon: ClockCounterClockwise, hint: '批量测试、任务记录与轨迹' },
   { to: '/settings', label: '设置', icon: GearSix, hint: '配置连接和操作权限' },
 ]
@@ -52,7 +51,6 @@ function resolveActiveLabel(pathname: string): string {
   const normalized = pathname.replace(/\/+$/, '') || '/'
   const primary = NAV.find((item) => normalized === item.to)
   if (primary) return primary.label
-  if (normalized === '/overview') return '总览'
   if (normalized === '/runs') return '任务记录'
   if (/^\/runs\/[^/]+$/.test(normalized)) return '执行详情'
   if (normalized === '/settings') return '设置'
@@ -144,30 +142,33 @@ export default function AppLayout() {
             </NavLink>
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="sidebar-secondary-nav" role="navigation" aria-label="快捷入口">
-            <span className="sidebar-secondary-caption">快捷入口</span>
-            {SECONDARY_NAV.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) => (isActive ? 'sidebar-secondary-link active' : 'sidebar-secondary-link')}
-                onMouseEnter={() => { void PAGE_PREFETCH[item.to]?.() }}
-                onFocus={() => { void PAGE_PREFETCH[item.to]?.() }}
-                data-testid={`secondary-nav-${item.label}`}
-              >
-                {({ isActive }) => <>
-                  <item.icon size={16} weight={isActive ? 'duotone' : 'regular'} aria-hidden="true" />
-                  <span>{item.label}</span>
-                </>}
-              </NavLink>
-            ))}
-          </div>
-        </div>
       </aside>
       <main className="main">
-        <header className="app-topbar"><div className="breadcrumb">工作空间 <CaretRight size={13} /><span>{activeLabel}</span></div><div className="topbar-actions"><button className="search-trigger" ref={searchTrigger} onClick={openSearch} aria-label="搜索页面"><MagnifyingGlass size={17} /><span>快速前往</span><kbd><Command size={12} /> K</kbd></button><div className="appearance-switch" aria-label="外观"><button aria-label="浅色外观" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{theme === 'light' && <motion.span layoutId="appearance" />}<Sun size={17} /></button><button aria-label="深色外观" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{theme === 'dark' && <motion.span layoutId="appearance" />}<Moon size={17} /></button></div><span className="team-avatar" title="三人协作团队">AG</span></div></header>
+        <header className="app-topbar">
+          <div className="breadcrumb">工作空间 <CaretRight size={13} /><span>{activeLabel}</span></div>
+          <div className="topbar-actions">
+            <button className="search-trigger" ref={searchTrigger} onClick={openSearch} aria-label="搜索页面"><MagnifyingGlass size={17} /><span>快速前往</span><kbd><Command size={12} /> K</kbd></button>
+            <div className="topbar-quick-links" aria-label="快捷入口">
+              {TOPBAR_SHORTCUTS.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) => (isActive ? 'topbar-icon-link active' : 'topbar-icon-link')}
+                  aria-label={item.label}
+                  title={item.label}
+                  onMouseEnter={() => { void PAGE_PREFETCH[item.to]?.() }}
+                  onFocus={() => { void PAGE_PREFETCH[item.to]?.() }}
+                  data-testid={`topbar-${item.label}`}
+                >
+                  {({ isActive }) => <item.icon size={17} weight={isActive ? 'duotone' : 'regular'} aria-hidden="true" />}
+                </NavLink>
+              ))}
+            </div>
+            <div className="appearance-switch" aria-label="外观"><button aria-label="浅色外观" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{theme === 'light' && <motion.span layoutId="appearance" />}<Sun size={17} /></button><button aria-label="深色外观" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{theme === 'dark' && <motion.span layoutId="appearance" />}<Moon size={17} /></button></div>
+            <span className="team-avatar" title="三人协作团队">AG</span>
+          </div>
+        </header>
         <AnimatePresence mode="wait" initial={false}><motion.div className="route-view" id="page-content" key={location.pathname} initial={{ opacity: 0, y: reduce ? 0 : 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reduce ? 0 : -6 }} transition={{ duration: reduce ? 0 : .22 }}>{outlet}</motion.div></AnimatePresence>
         <footer className="app-footer"><span>AgentGuard 智测盾</span><span>测试有依据，改进有方向。</span></footer>
       </main>

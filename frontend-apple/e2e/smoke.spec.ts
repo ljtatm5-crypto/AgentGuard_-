@@ -16,7 +16,7 @@ const ROUTES = [
   { path: '/settings', marker: '[data-testid="settings-page"]', name: '设置' },
 ]
 
-const NAV_ROUTES = ['/agents', '/test-suites', '/reports', '/findings'].map(
+const NAV_ROUTES = ['/overview', '/agents', '/test-suites', '/reports', '/findings'].map(
   (path) => ROUTES.find((route) => route.path === path)!,
 )
 
@@ -43,19 +43,18 @@ test('侧边栏与快速前往覆盖全部页面', async ({ page }) => {
     await page.locator(`.sidebar a[href="${r.path}"]`).click()
     await expect(page).toHaveURL(new RegExp(`${r.path}$`))
   }
-  for (const secondary of [
-    { path: '/overview', testId: 'secondary-nav-总览', breadcrumb: '总览' },
-    { path: '/runs', testId: 'secondary-nav-任务记录', breadcrumb: '任务记录' },
-    { path: '/settings', testId: 'secondary-nav-设置', breadcrumb: '设置' },
+  for (const shortcut of [
+    { path: '/runs', testId: 'topbar-任务记录', breadcrumb: '任务记录' },
+    { path: '/settings', testId: 'topbar-设置', breadcrumb: '设置' },
   ]) {
-    await page.getByTestId(secondary.testId).click()
-    await expect(page).toHaveURL(new RegExp(`${secondary.path}$`))
-    await expect(page.getByTestId(secondary.testId)).toHaveClass(/active/)
-    await expect(page.locator('.breadcrumb span')).toHaveText(secondary.breadcrumb)
-    await expect(page).toHaveTitle(new RegExp(`^${secondary.breadcrumb} · AgentGuard`))
+    await page.getByTestId(shortcut.testId).click()
+    await expect(page).toHaveURL(new RegExp(`${shortcut.path}$`))
+    await expect(page.getByTestId(shortcut.testId)).toHaveClass(/active/)
+    await expect(page.locator('.breadcrumb span')).toHaveText(shortcut.breadcrumb)
+    await expect(page).toHaveTitle(new RegExp(`^${shortcut.breadcrumb} · AgentGuard`))
   }
   await page.goto('/runs/run-001')
-  await expect(page.getByTestId('secondary-nav-任务记录')).toHaveClass(/active/)
+  await expect(page.getByTestId('topbar-任务记录')).toHaveClass(/active/)
   await expect(page.locator('.breadcrumb span')).toHaveText('执行详情')
   await expect(page).toHaveTitle(/^执行详情 · AgentGuard/)
   for (const r of ROUTES.filter((route) => ['/overview', '/runs', '/settings'].includes(route.path))) {
@@ -197,11 +196,11 @@ test('Mock 网关拒绝外部站点目标', async ({ page }) => {
 test('移动端主导航保持单行且页面不横向溢出', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/reports')
+  await expect(page.getByTestId('nav-总览')).toBeVisible()
   await expect(page.getByTestId('nav-Agent 工作台')).toBeVisible()
   await expect(page.getByTestId('nav-测试集')).toBeVisible()
   await expect(page.getByTestId('nav-对照评测')).toBeVisible()
   await expect(page.getByTestId('nav-攻击链路')).toBeVisible()
-  await expect(page.locator('.sidebar-bottom')).toBeHidden()
   const layout = await page.evaluate(() => {
     const items = [...document.querySelectorAll<HTMLElement>('nav .nav-item')]
     return {
@@ -212,8 +211,8 @@ test('移动端主导航保持单行且页面不横向溢出', async ({ page }) 
       viewportWidth: innerWidth,
     }
   })
-  expect(layout.count).toBe(4)
-  expect(layout.testIds).toEqual(['nav-Agent 工作台', 'nav-测试集', 'nav-对照评测', 'nav-攻击链路'])
+  expect(layout.count).toBe(5)
+  expect(layout.testIds).toEqual(['nav-总览', 'nav-Agent 工作台', 'nav-测试集', 'nav-对照评测', 'nav-攻击链路'])
   expect(layout.rows).toBe(1)
   expect(layout.pageWidth).toBeLessThanOrEqual(layout.viewportWidth + 2)
 })

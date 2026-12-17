@@ -96,6 +96,15 @@ function mergeAgents(initial: Agent[], connected: Agent[]): Agent[] {
 
 export default function AgentsPage() {
   const { state, retry } = useAsync(() => api.listAgents(), [])
+  const capabilities = useAsync(() => api.getCapabilities(), [])
+  const configuredModel = capabilities.state.phase === 'ready' ? (capabilities.state.data.real_agent_model || null) : null
+  const modelPlaceholder = configuredModel || 'deepseek-chat'
+  const resolveAgentModel = (agent: Agent) => {
+    if (configuredModel && (agent.adapter === 'campus' || agent.model === 'local-rule-model' || agent.model === 'deterministic-local-sandbox')) {
+      return configuredModel
+    }
+    return agent.model
+  }
   const [searchParams, setSearchParams] = useSearchParams()
   const hubTab = searchParams.get('tab') === 'live' ? 'live' : 'overview'
   const [connectOpen, setConnectOpen] = useState(false)
@@ -299,13 +308,13 @@ export default function AgentsPage() {
           : normalizedEndpoint,
         agent_type: agentType,
         model: model.trim() || (connectionMode === 'local_sandbox'
-          ? 'deterministic-local-sandbox'
+          ? modelPlaceholder
           : connectionMode === 'external_openai_compat'
             ? (normalizedEndpoint.toLowerCase() === 'demo-target://v1'
               ? 'campus-external-v1'
               : normalizedEndpoint.toLowerCase() === 'demo-target://v2'
                 ? 'campus-external-v2'
-                : 'openai-compat-custom')
+                : modelPlaceholder)
             : connectionMode === 'fastgpt_authorized' ? 'fastgpt-self-hosted' : 'dify-self-hosted'),
         permissions: {},
         connection_mode: connectionMode,
@@ -662,7 +671,7 @@ export default function AgentsPage() {
                     <input
                       value={model}
                       onChange={(event) => setModel(event.target.value)}
-                      placeholder="选填，例如 qwen2.5-7b"
+                      placeholder={`选填，例如 ${modelPlaceholder}`}
                     />
                   </label>
                   {(connectionMode === 'dify_authorized' || connectionMode === 'fastgpt_authorized') && (
@@ -847,7 +856,7 @@ export default function AgentsPage() {
                       <dl className="agent-facts">
                         <div><dt>接入地址</dt><dd className="mono">{selectedAgent.endpoint}</dd></div>
                         <div><dt>平台</dt><dd>{selectedAgent.platform ?? '本地安全沙盒'}</dd></div>
-                        <div><dt>模型</dt><dd className="mono">{selectedAgent.model}</dd></div>
+                        <div><dt>模型</dt><dd className="mono">{resolveAgentModel(selectedAgent)}</dd></div>
                         <div><dt>测试范围</dt><dd>{selectedAgent.authorized_scope.target_type === 'internal_mock'
                           ? '本地安全沙盒'
                           : selectedAgent.authorized_scope.target_type === 'authorized_external'
