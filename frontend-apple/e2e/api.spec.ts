@@ -92,8 +92,11 @@ test('真实 API 模式通过悬浮弹窗免密钥接入外部演练靶场、验
   await expect(shield).toContainText('凭据纯内存零落库')
   await expect(shield).toContainText('只读对话护数据')
 
-  // 1. 真实后端混合安全护栏拦截公网黑名单
+  // 1. 真实后端混合安全护栏拦截公网黑名单，且修改端点自动清空授权勾选
+  await page.getByTestId('preset-demo-v1').click()
+  await expect(page.getByTestId('connect-external-confirm')).toBeChecked()
   await page.getByTestId('connect-external-endpoint').fill('https://example.com')
+  await expect(page.getByTestId('connect-external-confirm')).not.toBeChecked()
   await page.getByTestId('connect-external-confirm').check()
   await page.getByTestId('probe-agent-btn').click()
   await expect(page.getByTestId('connect-agent-error')).toBeVisible()
@@ -125,12 +128,12 @@ test('真实 API 模式通过悬浮弹窗免密钥接入外部演练靶场、验
   await expect(page.getByTestId('evidence-chain-map')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByTestId('trace-timeline')).toBeVisible()
 
-  // 4. 返回资产页完成销毁临时凭据与卸载此智能体闭环
+  // 4. 返回资产页核验免密钥安全标签并携带 owner_token 完成卸载闭环
   await page.goto('/agents')
   await page.getByRole('button', { name: new RegExp(uniqueName) }).click()
-  await expect(page.getByTestId('clear-agent-credentials-btn')).toBeVisible()
-  await page.getByTestId('clear-agent-credentials-btn').click()
-  await expect(page.getByTestId('agent-lifecycle-notice')).toBeVisible()
+  await expect(page.getByTestId('agent-no-credential-tag')).toBeVisible()
+  await expect(page.getByTestId('agent-no-credential-tag')).toContainText('免密钥直连 · 无内存凭据')
+  await expect(page.getByTestId('clear-agent-credentials-btn')).toHaveCount(0)
 
   await page.getByTestId('delete-agent-btn').click()
   await expect(page.getByTestId('confirm-delete-agent-btn')).toBeVisible()

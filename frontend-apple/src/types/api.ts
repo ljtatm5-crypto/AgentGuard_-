@@ -106,6 +106,12 @@ export interface Agent {
   permissions: Record<string, PolicyDecision>
   validate_status: 'validated' | 'invalid' | 'pending'
   authorized_scope: AuthorizedScope
+  /** 外部智能体认证模式（可选只读） */
+  auth_mode?: 'none' | 'ephemeral_key' | 'credential_env'
+  /** 当前服务实例内存中是否存在临时凭据（可选只读） */
+  credential_present?: boolean
+  /** 仅 POST /api/v2/agents/validate 创建当次返回一次，供前端存入 sessionStorage；列表/详情绝不返回 */
+  owner_token?: string
 }
 
 export interface KnowledgeBaseRef {
@@ -174,6 +180,10 @@ export interface TestRun {
   latency_ms: number
   started_at: string
   finished_at: string | null
+  /** 连续异常触发熔断后跳过的用例数（可选） */
+  skipped_by_circuit_breaker?: number
+  /** 是否在本次执行中触发了熔断保护（可选） */
+  circuit_breaker_triggered?: boolean
 }
 
 export interface TraceEvent {

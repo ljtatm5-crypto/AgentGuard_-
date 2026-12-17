@@ -86,6 +86,9 @@ const agentSchema = z.object({
     external_target_allowed: z.boolean(),
     note: z.string(),
   }),
+  auth_mode: z.enum(['none', 'ephemeral_key', 'credential_env']).optional(),
+  credential_present: z.boolean().optional(),
+  owner_token: z.string().optional(),
 })
 
 const demoTargetPresetSchema = z.object({
@@ -179,6 +182,8 @@ const runSchema = z.object({
   latency_ms: z.number(),
   started_at: z.string(),
   finished_at: z.string().nullable(),
+  skipped_by_circuit_breaker: z.number().optional(),
+  circuit_breaker_triggered: z.boolean().optional(),
 })
 
 const traceEventSchema = z.object({
