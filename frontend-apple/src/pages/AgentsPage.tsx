@@ -186,13 +186,12 @@ function mergeAgents(initial: Agent[], connected: Agent[]): Agent[] {
 export default function AgentsPage() {
   const { state, retry } = useAsync(() => api.listAgents(), [])
   const capabilities = useAsync(() => api.getCapabilities(), [])
-  const configuredModel = capabilities.state.phase === 'ready' ? (capabilities.state.data.real_agent_model || null) : null
-  const modelPlaceholder = configuredModel || 'deepseek-chat'
+  const caps = capabilities.state.phase === 'ready' ? capabilities.state.data : null
+  const modelPlaceholder = caps?.real_agent_model || 'deepseek-chat'
   const hasControlKey = Boolean(getControlKey())
-  const isPublicDemoMode = capabilities.state.phase === 'ready'
-    && capabilities.state.data.anonymous_writes
-    && capabilities.state.data.environment === 'production'
-  const allowCredentialEnv = !(isPublicDemoMode && !hasControlKey)
+  const isPublicDemoMode = Boolean(caps && caps.anonymous_writes && caps.environment === 'production')
+  // capabilities 未 ready（加载中或失败）时 fail-closed，避免公开演示用户在接口返回前选中服务端环境变量
+  const allowCredentialEnv = caps !== null && !(isPublicDemoMode && !hasControlKey)
   const [searchParams, setSearchParams] = useSearchParams()
   const hubTab = searchParams.get('tab') === 'live' ? 'live' : 'overview'
   const [connectOpen, setConnectOpen] = useState(false)
@@ -1170,6 +1169,7 @@ export default function AgentsPage() {
                               disabled={!canManageExternal || isCredentialCleared || clearingCredentialsId === selectedAgent.id || deletingAgentId === selectedAgent.id}
                               onClick={() => void clearExternalCredentials(selectedAgent)}
                               title={!canManageExternal ? ownerRestrictionTip : undefined}
+                              aria-describedby={!canManageExternal ? 'agent-owner-restriction-hint' : undefined}
                               data-testid="clear-agent-credentials-btn"
                             >
                               <Key size={15} />
@@ -1213,6 +1213,7 @@ export default function AgentsPage() {
                               className="btn btn-danger-subtle"
                               disabled={!canManageExternal || clearingCredentialsId === selectedAgent.id || deletingAgentId === selectedAgent.id}
                               title={!canManageExternal ? ownerRestrictionTip : undefined}
+                              aria-describedby={!canManageExternal ? 'agent-owner-restriction-hint' : undefined}
                               onClick={() => {
                                 setConfirmDeleteId(selectedAgent.id)
                                 setLifecycleNotice(null)
@@ -1225,7 +1226,7 @@ export default function AgentsPage() {
                           )}
                         </div>
                         {!canManageExternal && (
-                          <p className="agent-lifecycle-owner-hint" data-testid="agent-owner-restriction-hint">
+                          <p id="agent-owner-restriction-hint" className="agent-lifecycle-owner-hint" data-testid="agent-owner-restriction-hint">
                             {ownerRestrictionTip}
                           </p>
                         )}

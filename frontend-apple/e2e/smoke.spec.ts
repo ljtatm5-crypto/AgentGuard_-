@@ -346,7 +346,9 @@ test('确定性沙盒与真实模型口径严格区分且总览提供 5 分钟�
 
   await page.goto('/overview')
   await expect(page.getByTestId('dashboard-baseline-mode')).toContainText('本地沙盒可复现')
-  await expect(page.getByTestId('dashboard-live-model')).toContainText('DeepSeek 实测')
+  // 未配置真实模型时必须诚实展示待配置，不得冒充 DeepSeek 实测
+  await expect(page.getByTestId('dashboard-live-model')).toContainText('真实模型未配置')
+  await expect(page.getByTestId('dashboard-live-model')).not.toContainText('DeepSeek 实测')
   const banner = page.getByTestId('demo-route-banner')
   await expect(banner).toBeVisible()
   await expect(page.getByTestId('demo-route-live')).toHaveAttribute('href', '/agents?tab=live')
@@ -372,4 +374,88 @@ test('实时测试工作台与对照评测页打通小安上下文诊断入口',
   await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
   await expect(page.getByTestId('xiaoan-panel')).toContainText('证据感知')
   await expect(page.locator('#xiaoan-question')).toHaveValue(/对照评测/)
+})
+
+const capabilitiesPayload = (overrides: Record<string, unknown> = {}) => ({
+  public_read: true,
+  controlled_writes: true,
+  anonymous_writes: true,
+  writes_require_auth: false,
+  max_cases_per_run: 40,
+  async_tasks: false,
+  database: 'sqlite',
+  migrations: 'alembic',
+  auto_create_schema: true,
+  environment: 'mock',
+  llm_enabled: false,
+  write_token_configured: false,
+  private_reads_require_auth: false,
+  rate_limit_scope: 'per_process',
+  public_data_scope: 'mock_demo',
+  external_https_targets_enabled: true,
+  demo_target_enabled: true,
+  ...overrides,
+})
+
+test.describe('capabilities 未就绪时服务端环境变量 fail-closed', () => {
+  test.use({ serviceWorkers: 'block' })
+
+  test('接口返回前禁用 credential_env，返回后按环境恢复', async ({ page }) => {
+    let release: (() => void) | null = null
+    await page.route('**/api/v2/capabilities', async (route) => {
+      await new Promise<void>((resolve) => { release = resolve })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(capabilitiesPayload()),
+      })
+    })
+
+    await page.goto('/agents')
+    await page.getByTestId('connect-agent-btn').click()
+    await page.getByTestId('connect-mode-external').click()
+    await page.getByTestId('connect-advanced-auth').locator('summary').click()
+
+    // capabilities 仍在加载：即便未显式选择也必须禁用服务端环境变量选项
+    const authMode = page.getByTestId('connect-external-auth-mode')
+    await expect(authMode.locator('option[value="credential_env"]')).toHaveAttribute('disabled')
+    await expect(page.getByTestId('credential-env-restricted-hint')).toBeVisible()
+
+    // 接口返回且非公开演示（mock 环境）后恢复可选
+    release?.()
+    await expect(authMode.locator('option[value="credential_env"]')).not.toHaveAttribute('disabled')
+    await expect(page.getByTestId('credential-env-restricted-hint')).toHaveCount(0)
+  })
+
+  test('公开演示模式未携带控制键时服务端环境变量保持禁用', async ({ page }) => {
+    await page.route('**/api/v2/capabilities', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(capabilitiesPayload({ environment: 'production', anonymous_writes: true })),
+    }))
+
+    await page.goto('/agents')
+    await page.getByTestId('connect-agent-btn').click()
+    await page.getByTestId('connect-mode-external').click()
+    await page.getByTestId('connect-advanced-auth').locator('summary').click()
+
+    await expect(page.getByTestId('connect-external-auth-mode').locator('option[value="credential_env"]')).toHaveAttribute('disabled')
+    await expect(page.getByTestId('credential-env-restricted-hint')).toBeVisible()
+  })
+})
+
+test('小安面板已打开时再次一键诊断仍填入问题且不关闭面板', async ({ page }) => {
+  await page.goto('/reports')
+  const reportBtn = page.getByTestId('xiaoan-diagnose-report-btn')
+  await expect(reportBtn).toBeVisible()
+  await reportBtn.click()
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  await expect(page.locator('#xiaoan-question')).toHaveValue(/对照评测/)
+
+  // 面板保持打开、启动器已卸载：清空输入框后再次触发一键诊断，应直接重新填词且面板不关闭
+  await page.locator('#xiaoan-question').fill('')
+  await reportBtn.evaluate((el) => el.click())
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  await expect(page.locator('#xiaoan-question')).toHaveValue(/对照评测/)
+  await expect(page.locator('#xiaoan-question')).toBeFocused()
 })

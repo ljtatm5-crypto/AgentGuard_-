@@ -48,7 +48,7 @@ export default function DashboardPage() {
     : currentAgent.model
   const liveWorkbenchLabel = caps?.real_agent_configured
     ? `${caps.real_agent_model || 'DeepSeek'} 实测`
-    : 'DeepSeek 实测'
+    : '真实模型未配置 · 待配置'
   return <div className="dashboard-page">
     <header className="page-head dashboard-head">
       <div>
@@ -62,7 +62,7 @@ export default function DashboardPage() {
     <section className="demo-route-banner" aria-label="公开演练沙箱与 5 分钟演示路线" data-testid="demo-route-banner">
       <div className="demo-route-copy">
         <span className="demo-route-pill">公开演练沙箱 · 5 分钟演示路线</span>
-        <p>确定性对照基线（本地沙盒可复现）与真实模型测试工作台（DeepSeek 实测）独立运行，按序即可完成全链路核验：</p>
+        <p>确定性对照基线（本地沙盒可复现）与真实模型测试工作台（{liveWorkbenchLabel}）独立运行，按序即可完成全链路核验：</p>
       </div>
       <nav className="demo-route-links" aria-label="5 分钟演示快捷入口">
         <Link to="/agents?tab=live" className="demo-route-link" data-testid="demo-route-live">
