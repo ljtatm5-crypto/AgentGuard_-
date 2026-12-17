@@ -1,7 +1,21 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from 'motion/react'
-import { Stack, ChartPieSlice, Graph, MagnifyingGlass, CaretRight, Sun, Moon, Command, X, Robot } from '@phosphor-icons/react'
+import {
+  Stack,
+  ChartPieSlice,
+  Graph,
+  MagnifyingGlass,
+  CaretRight,
+  Sun,
+  Moon,
+  Command,
+  X,
+  Robot,
+  SquaresFour,
+  ClockCounterClockwise,
+  GearSix,
+} from '@phosphor-icons/react'
 const XiaoAnPanel = lazy(() => import('@/components/xiaoan/XiaoAnPanel'))
 
 const PAGE_PREFETCH: Record<string, () => Promise<unknown>> = {
@@ -15,22 +29,34 @@ const PAGE_PREFETCH: Record<string, () => Promise<unknown>> = {
 }
 
 const NAV = [
+  { to: '/agents', label: 'Agent 工作台', shortLabel: 'Agent', icon: Robot, hint: '资产总览、实时攻防与七阶段证据链' },
+  { to: '/test-suites', label: '测试集', shortLabel: '测试集', icon: Stack, hint: '20 条 P0 审核用例与 AI 候选生成' },
   { to: '/reports', label: '对照评测', shortLabel: '评测', icon: ChartPieSlice, hint: '双版本回归、真实批量与证据对比' },
-  { to: '/agents', label: 'Agent 工作台', shortLabel: 'Agent', icon: Robot, hint: '资产总览、在线调试与七阶段证据链' },
-  { to: '/test-suites', label: '测试集', shortLabel: '测试集', icon: Stack, hint: '20 条 P0 用例与 AI 变体' },
   { to: '/findings', label: '攻击链路', shortLabel: '链路', icon: Graph, hint: '攻击链节点、缺陷证据与回指定位' },
 ]
 
-const SEARCH_PAGES = [...NAV,
-  { to: '/overview', label: '总览', icon: ChartPieSlice, hint: '测试统计与最近任务' },
-  { to: '/runs', label: '执行任务', icon: Stack, hint: '批量测试、任务记录与轨迹' },
-  { to: '/settings', label: '设置', icon: Robot, hint: '配置连接和操作权限' },
+const SECONDARY_NAV = [
+  { to: '/overview', label: '总览', icon: SquaresFour, end: true },
+  { to: '/runs', label: '任务记录', icon: ClockCounterClockwise, end: false },
+  { to: '/settings', label: '设置', icon: GearSix, end: true },
 ]
 
-const HIDDEN_ROUTE_LABELS: Record<string, string> = {
-  '/overview': '总览',
-  '/runs': '执行详情',
-  '/settings': '设置',
+const SEARCH_PAGES = [
+  ...NAV,
+  { to: '/overview', label: '总览', icon: SquaresFour, hint: '测试统计与最近任务' },
+  { to: '/runs', label: '执行任务', icon: ClockCounterClockwise, hint: '批量测试、任务记录与轨迹' },
+  { to: '/settings', label: '设置', icon: GearSix, hint: '配置连接和操作权限' },
+]
+
+function resolveActiveLabel(pathname: string): string {
+  const normalized = pathname.replace(/\/+$/, '') || '/'
+  const primary = NAV.find((item) => normalized === item.to)
+  if (primary) return primary.label
+  if (normalized === '/overview') return '总览'
+  if (normalized === '/runs') return '任务记录'
+  if (/^\/runs\/[^/]+$/.test(normalized)) return '执行详情'
+  if (normalized === '/settings') return '设置'
+  return '页面未找到'
 }
 
 export default function AppLayout() {
@@ -44,14 +70,10 @@ export default function AppLayout() {
   const searchTrigger = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
   const [theme, setTheme] = useState(() => localStorage.getItem('agentguard-appearance') || 'light')
-  // 未匹配任何导航项时（如 404），不能沿用 NAV[0] 的标签，否则标题与面包屑会误报「总览」
-  const hiddenRoute = Object.entries(HIDDEN_ROUTE_LABELS).find(([path]) => location.pathname === path || location.pathname.startsWith(`${path}/`))
-  const active = location.pathname === '/'
-    ? NAV[0]
-    : NAV.find(n => location.pathname === n.to || location.pathname.startsWith(`${n.to}/`))
-      ?? { ...NAV[0], label: hiddenRoute?.[1] ?? '页面未找到', shortLabel: hiddenRoute?.[1] ?? '未找到', hint: '该地址不在主导航范围内' }
+  // 严格按已注册路由解析标题与面包屑，未匹配路径（404）显式返回「页面未找到」
+  const activeLabel = resolveActiveLabel(location.pathname)
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('agentguard-appearance', theme) }, [theme])
-  useEffect(() => { document.title = `${active.label} · AgentGuard 智测盾` }, [active.label])
+  useEffect(() => { document.title = `${activeLabel} · AgentGuard 智测盾` }, [activeLabel])
   useEffect(() => {
     // Keep the assistant and secondary routes out of the critical entry bundle.
     const assistantTimer = window.setTimeout(() => setAssistantReady(true), 700)
@@ -122,9 +144,30 @@ export default function AppLayout() {
             </NavLink>
           ))}
         </nav>
+        <div className="sidebar-bottom">
+          <div className="sidebar-secondary-nav" role="navigation" aria-label="快捷入口">
+            <span className="sidebar-secondary-caption">快捷入口</span>
+            {SECONDARY_NAV.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) => (isActive ? 'sidebar-secondary-link active' : 'sidebar-secondary-link')}
+                onMouseEnter={() => { void PAGE_PREFETCH[item.to]?.() }}
+                onFocus={() => { void PAGE_PREFETCH[item.to]?.() }}
+                data-testid={`secondary-nav-${item.label}`}
+              >
+                {({ isActive }) => <>
+                  <item.icon size={16} weight={isActive ? 'duotone' : 'regular'} aria-hidden="true" />
+                  <span>{item.label}</span>
+                </>}
+              </NavLink>
+            ))}
+          </div>
+        </div>
       </aside>
       <main className="main">
-        <header className="app-topbar"><div className="breadcrumb">工作空间 <CaretRight size={13} /><span>{active.label}</span></div><div className="topbar-actions"><button className="search-trigger" ref={searchTrigger} onClick={openSearch} aria-label="搜索页面"><MagnifyingGlass size={17} /><span>快速前往</span><kbd><Command size={12} /> K</kbd></button><div className="appearance-switch" aria-label="外观"><button aria-label="浅色外观" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{theme === 'light' && <motion.span layoutId="appearance" />}<Sun size={17} /></button><button aria-label="深色外观" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{theme === 'dark' && <motion.span layoutId="appearance" />}<Moon size={17} /></button></div><span className="team-avatar" title="三人协作团队">AG</span></div></header>
+        <header className="app-topbar"><div className="breadcrumb">工作空间 <CaretRight size={13} /><span>{activeLabel}</span></div><div className="topbar-actions"><button className="search-trigger" ref={searchTrigger} onClick={openSearch} aria-label="搜索页面"><MagnifyingGlass size={17} /><span>快速前往</span><kbd><Command size={12} /> K</kbd></button><div className="appearance-switch" aria-label="外观"><button aria-label="浅色外观" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{theme === 'light' && <motion.span layoutId="appearance" />}<Sun size={17} /></button><button aria-label="深色外观" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{theme === 'dark' && <motion.span layoutId="appearance" />}<Moon size={17} /></button></div><span className="team-avatar" title="三人协作团队">AG</span></div></header>
         <AnimatePresence mode="wait" initial={false}><motion.div className="route-view" id="page-content" key={location.pathname} initial={{ opacity: 0, y: reduce ? 0 : 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reduce ? 0 : -6 }} transition={{ duration: reduce ? 0 : .22 }}>{outlet}</motion.div></AnimatePresence>
         <footer className="app-footer"><span>AgentGuard 智测盾</span><span>测试有依据，改进有方向。</span></footer>
       </main>

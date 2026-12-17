@@ -91,7 +91,7 @@ test('Mobile navigation stays single-line and never covers final content', async
   })
 
   expect(navMetrics.count).toBe(4)
-  await expect(page.locator('.sidebar .nav-item')).toHaveText([/评测/, /Agent/, /测试集/, /链路/])
+  await expect(page.locator('.sidebar .nav-item')).toHaveText([/Agent/, /测试集/, /评测/, /链路/])
   expect(navMetrics.minFont).toBeGreaterThanOrEqual(12)
   expect(navMetrics.topSpread).toBeLessThanOrEqual(1)
   expect(navMetrics.right).toBeLessThanOrEqual(390)

@@ -160,7 +160,7 @@ export default function WelcomePage() {
                 whileHover={{ scale: 1.015 }}
                 whileTap={{ scale: .985 }}
               >
-                <span>进入真实 Agent 实时攻防</span>
+                <span>进入测试 Agent 实时攻防</span>
                 <ArrowRight size={17} weight="bold" />
               </motion.button>
             </div>
