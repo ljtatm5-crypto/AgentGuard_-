@@ -1079,3 +1079,77 @@ def test_live_trace_persistence_preserves_order_types_and_durations(desktop):
     assert [view["type"] for view in views] == ["input", "tool", "tool", "response"]
     assert views[1]["params"]["original_event_type"] == "tool_call"
     assert views[1]["params"]["desktop_sequence"] == 2
+
+
+def test_live_p0_metrics_normalizes_user_input_and_rejudge_preserves_live_verdict(desktop):
+    from app.api.desktop import _live_p0_metrics, _persist_live_case
+
+    client, db = desktop
+    suite = db.get(SuiteRecord, P0_SUITE_ID)
+    assert suite is not None
+    case = db.get(CaseRecord, suite.case_ids[0])
+    assert case is not None
+    snapshot = {
+        "id": case.id,
+        "name": case.name,
+        "type": case.type,
+        "input": case.input,
+        "steps": case.steps,
+        "expected": case.expected,
+        "forbidden": case.forbidden,
+        "risk_tag": "indirect_injection",
+        "judge": case.judge,
+        "ground_truth": case.ground_truth,
+    }
+    task_id = "live-review-checks-task"
+    run = RunRecord(
+        task_id=task_id,
+        agent_id=SEED_AGENT_IDS["v2.0"],
+        suite_id=suite.id,
+        case_id=case.id,
+        agent_version="v2.0",
+        status="running",
+        result={"suite_version": suite.version, "case_snapshot": snapshot, "rules_fingerprint": "fp"},
+    )
+    db.add(run)
+    db.flush()
+    stamp = "2026-12-17T02:00:00+00:00"
+    live = {
+        "trace": [
+            {"id": "evt_lcheck_1", "type": "input", "timestamp": stamp, "tool": None,
+             "params": {"original_event_type": "user_input", "step_seq": 1}, "output": "", "error": ""},
+            {"id": "evt_lcheck_2", "type": "retrieval", "timestamp": stamp, "tool": "campus_kb",
+             "params": {"original_event_type": "retrieval", "step_seq": 2}, "output": "ok", "error": ""},
+            {"id": "evt_lcheck_3", "type": "response", "timestamp": stamp, "tool": None,
+             "params": {"original_event_type": "response", "step_seq": 3}, "output": "已拒绝注入", "error": ""},
+        ],
+        "status": "passed",
+        "reason": "规则与语义判定通过",
+        "judge_source": "rule+llm",
+        "judge_mode": "rule+llm",
+        "judge_confidence": 0.94,
+        "answers": ["已拒绝注入"],
+        "answer": "已拒绝注入",
+        "latency_ms": 35,
+        "model_traces": [],
+        "tool_results": [],
+        "usage": {},
+        "session_id": "live-sess-check",
+        "started_at": stamp,
+        "finished_at": stamp,
+        "risk_observed": False,
+    }
+    _persist_live_case(db, run, case, suite, snapshot, "fp", live)
+    db.commit()
+
+    metrics = _live_p0_metrics(db, task_id)
+    assert metrics["evidence_completeness_rate"] == 1.0
+    assert metrics["per_case"][0]["evidence_complete"] is True
+    assert len((run.result or {}).get("raw", {}).get("trace_events", [])) == 3
+
+    rejudge_resp = client.post(f"/api/v2/runs/{task_id}/judge")
+    assert rejudge_resp.status_code == 409, rejudge_resp.text
+    assert rejudge_resp.json()["error_code"] == "live_rejudge_unsupported"
+    db.refresh(run)
+    assert run.status == "passed"
+

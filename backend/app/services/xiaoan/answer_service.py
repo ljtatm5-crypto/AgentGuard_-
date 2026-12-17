@@ -7,11 +7,12 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.entities import Agent, Finding, TestRun, TestSuite
 from app.security.models import redact
+from app.services.desktop_contract import P0_SUITE_ID, SEED_AGENT_IDS, SEED_SUITE_ID
 from app.services.xiaoan.evidence_service import diagnosis
 from app.services.xiaoan.llm_provider import XiaoAnLLMUnavailable, get_xiaoan_llm
 from app.services.xiaoan.retrieval import hybrid_search, source_by_id
@@ -121,29 +122,71 @@ def _direct_answer(page: str, conclusion: str, detail: str | None = None) -> dic
     }
 
 
-def _workspace_snapshot(db: Session) -> dict[str, Any]:
-    """Bounded, read-only facts used to ground answers in the live workspace."""
+def _workspace_snapshot(
+    db: Session,
+    *,
+    include_private: bool = False,
+    limited_demo: bool = False,
+) -> dict[str, Any]:
+    """Bounded, read-only facts used to ground answers in the live workspace.
 
-    def count(model, criterion=None) -> int:
+    Unauthenticated callers only receive public seed-data (or curated demo)
+    summaries matching the desktop listing filters, never private agents,
+    task IDs, or finding titles.
+    """
+    seed_agent_ids = tuple(SEED_AGENT_IDS.values())
+
+    if include_private:
+        agent_filter = None
+        suite_filter = None
+        run_filter = None
+    elif limited_demo:
+        external_agent_ids = select(Agent.id).where(Agent.adapter.in_(("openai", "openai_compat")))
+        agent_filter = or_(Agent.id.in_(seed_agent_ids), Agent.adapter.in_(("openai", "openai_compat")))
+        suite_filter = or_(TestSuite.id == P0_SUITE_ID, TestSuite.status == "custom")
+        run_filter = or_(
+            and_(TestRun.agent_id.in_(seed_agent_ids), TestRun.suite_id == P0_SUITE_ID),
+            TestRun.agent_id.in_(external_agent_ids),
+        )
+    else:
+        agent_filter = Agent.id.in_(seed_agent_ids)
+        suite_filter = TestSuite.id == SEED_SUITE_ID
+        run_filter = TestRun.agent_id.in_(seed_agent_ids)
+
+    def count(model, *criteria) -> int:
         statement = select(func.count()).select_from(model)
-        if criterion is not None:
-            statement = statement.where(criterion)
+        for criterion in criteria:
+            if criterion is not None:
+                statement = statement.where(criterion)
         return int(db.scalar(statement) or 0)
 
-    agents = list(db.scalars(select(Agent).order_by(Agent.created_at.desc()).limit(8)))
-    runs = list(db.scalars(select(TestRun).order_by(TestRun.created_at.desc()).limit(6)))
-    findings = list(db.scalars(
-        select(Finding).where(Finding.status == "open").order_by(Finding.created_at.desc()).limit(6)
-    ))
+    agent_query = select(Agent).order_by(Agent.created_at.desc()).limit(8)
+    if agent_filter is not None:
+        agent_query = agent_query.where(agent_filter)
+    agents = list(db.scalars(agent_query))
+
+    run_query = select(TestRun).order_by(TestRun.created_at.desc()).limit(6)
+    if run_filter is not None:
+        run_query = run_query.where(run_filter)
+    runs = list(db.scalars(run_query))
+
+    finding_query = select(Finding).where(Finding.status == "open").order_by(Finding.created_at.desc()).limit(6)
+    finding_count_query = select(func.count()).select_from(Finding).where(Finding.status == "open")
+    if run_filter is not None:
+        finding_query = finding_query.join(TestRun, TestRun.id == Finding.run_id).where(run_filter)
+        finding_count_query = finding_count_query.join(TestRun, TestRun.id == Finding.run_id).where(run_filter)
+    findings = list(db.scalars(finding_query))
+    open_findings_count = int(db.scalar(finding_count_query) or 0)
+
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "counts": {
-            "agents": count(Agent),
-            "test_suites": count(TestSuite),
-            "runs": count(TestRun),
-            "failed_runs": count(TestRun, TestRun.status == "failed"),
-            "pending_runs": count(TestRun, TestRun.status == "pending"),
-            "open_findings": count(Finding, Finding.status == "open"),
+            "agents": count(Agent, agent_filter),
+            "test_suites": count(TestSuite, suite_filter),
+            "runs": count(TestRun, run_filter),
+            "failed_runs": count(TestRun, run_filter, TestRun.status == "failed"),
+            "pending_runs": count(TestRun, run_filter, TestRun.status == "pending"),
+            "open_findings": open_findings_count,
         },
         "agents": [
             {"id": item.id, "name": item.name, "adapter": item.adapter, "status": item.status, "version": item.version}
@@ -311,6 +354,8 @@ def answer_question(
     context: dict,
     principal: str,
     auth_token: str | None = None,
+    include_private: bool | None = None,
+    limited_demo: bool = False,
 ) -> dict[str, Any]:
     page = str(context.get("page") or "/overview")
     run_id = context.get("run_id")
@@ -318,7 +363,8 @@ def answer_question(
     case_id = context.get("case_id")
     question_text = (question or "").strip()
     llm = get_xiaoan_llm()
-    snapshot = _workspace_snapshot(db)
+    allow_private = principal.startswith("operator:") if include_private is None else include_private
+    snapshot = _workspace_snapshot(db, include_private=allow_private, limited_demo=limited_demo)
     if not run_id and not finding_id:
         if _GREETING_RE.match(question_text):
             return _direct_answer(page, "你好，我是小安。我可以围绕当前页面带你完成 AgentGuard 的测试流程，也能结合选中的运行或缺陷解释证据。", "直接问当前页面的下一步，或先选中一条运行/缺陷记录让我解释证据。")

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_db
+from app.security.access import is_limited_demo_request, is_operator_request
 from app.models.assistant_entities import (
     AssistantFeedback,
     AssistantMessage,
@@ -82,6 +83,8 @@ def chat(payload: AssistantChatRequest, request: Request, db: Session = Depends(
         context=payload.context.model_dump(),
         principal=session.principal,
         auth_token=oidc_token,
+        include_private=is_operator_request(request),
+        limited_demo=is_limited_demo_request(request),
     )
     answer = AssistantAnswer.model_validate(result)
     assistant_message = AssistantMessage(

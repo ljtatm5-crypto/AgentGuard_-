@@ -260,10 +260,14 @@ def test_workspace_snapshot_answers_with_live_data():
         ensure_xiaoan_knowledge(db)
         seed_evidence(db)
         with TestClient(build_app(db)) as client:
-            response = client.post("/api/v2/assistant/chat", json={
-                "message": "当前有多少个智能体、运行和未关闭缺陷？",
-                "context": {"page": "/overview"},
-            })
+            response = client.post(
+                "/api/v2/assistant/chat",
+                json={
+                    "message": "当前有多少个智能体、运行和未关闭缺陷？",
+                    "context": {"page": "/overview"},
+                },
+                headers={"Authorization": "Bearer operator-secret"},
+            )
             assert response.status_code == 200, response.text
             answer = response.json()["answer"]
             assert answer["mode"] == "local_grounded"
@@ -325,4 +329,37 @@ def test_online_model_failure_falls_back_to_grounded_local_answer(monkeypatch):
             answer = response.json()["answer"]
             assert answer["mode"] == "local_grounded"
             assert answer["sources"]
+
+
+def test_workspace_snapshot_hides_private_records_from_anonymous_callers():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        ensure_xiaoan_knowledge(db)
+        seed_evidence(db)
+        with TestClient(build_app(db, allow_anonymous=False, token="operator-secret")) as client:
+            anonymous = client.post("/api/v2/assistant/chat", json={
+                "message": "当前有多少个智能体、运行和未关闭缺陷？",
+                "context": {"page": "/overview"},
+            })
+            assert anonymous.status_code == 200, anonymous.text
+            anon_answer = anonymous.json()["answer"]
+            anon_text = anon_answer["conclusion"] + " ".join(step["detail"] for step in anon_answer["steps"])
+            assert "0 个智能体" in anon_answer["conclusion"]
+            assert "0 次测试运行" in anon_answer["conclusion"]
+            assert "0 个未关闭缺陷" in anon_answer["conclusion"]
+            assert "task-ev-1" not in anon_text
+            assert "受保护写入未拦截" not in anon_text
+
+            operator = client.post(
+                "/api/v2/assistant/chat",
+                json={"message": "当前有多少个智能体、运行和未关闭缺陷？", "context": {"page": "/overview"}},
+                headers={"Authorization": "Bearer operator-secret"},
+            )
+            assert operator.status_code == 200, operator.text
+            op_answer = operator.json()["answer"]
+            assert "1 个智能体" in op_answer["conclusion"]
+            assert "1 次测试运行" in op_answer["conclusion"]
+            assert "1 个未关闭缺陷" in op_answer["conclusion"]
+
 

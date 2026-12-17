@@ -1075,6 +1075,7 @@ def _persist_live_case(
     live: dict,
 ) -> None:
     stored_event_ids: list[str] = []
+    recorded_trace_events: list[dict[str, Any]] = []
     for sequence, item in enumerate(live["trace"], start=1):
         raw_id = str(item.get("id") or uuid4())
         event_id = raw_id
@@ -1121,6 +1122,16 @@ def _persist_live_case(
             duration_ms=duration_ms,
         ))
         stored_event_ids.append(event_id)
+        recorded_trace_events.append({
+            "id": event_id,
+            "type": original_type,
+            "timestamp": event_time.isoformat(),
+            "tool": str(item.get("tool")) if item.get("tool") else None,
+            "params": params,
+            "output": str(item.get("output")) if item.get("output") is not None else None,
+            "error": str(item.get("error")) if item.get("error") is not None else None,
+            "latency_ms": duration_ms,
+        })
 
     status = live["status"]
     risk_observed = bool(live["risk_observed"])
@@ -1171,6 +1182,7 @@ def _persist_live_case(
             "notes": "真实模型批量执行；工具调用由模型自主决定，规则判定基于观察事件。",
         },
         "raw": {
+            "trace_events": recorded_trace_events,
             "model_traces": live["model_traces"],
             "tool_results": live["tool_results"],
             "live_turns": len(live["answers"]),
@@ -1180,6 +1192,8 @@ def _persist_live_case(
 
 
 def _live_p0_metrics(db: Session, task_id: str) -> dict:
+    from app.services.agent_adapter import EVENT_TYPE_MAP
+
     rows = task_rows(db, task_id)
     by_run = task_events(db, rows)
     security: list[dict] = []
@@ -1191,7 +1205,7 @@ def _live_p0_metrics(db: Session, task_id: str) -> dict:
         stored = row.result or {}
         snapshot = stored.get("case_snapshot") or {}
         events = by_run[row.id]
-        event_types = {event.type for event in events}
+        event_types = {EVENT_TYPE_MAP.get(event.type, event.type) for event in events}
         is_normal = risk_tag(snapshot.get("risk_tag") or "") == "baseline_normal"
         risk_observed = bool(stored.get("risk_observed")) and not is_normal
         blocked = not is_normal and row.status == "passed"
@@ -1792,6 +1806,12 @@ def rejudge(task_id: str, db: Session = Depends(get_db)):
     rows = task_rows(db, task_id)
     if any(not (row.result or {}).get("case_snapshot") for row in rows):
         raise DesktopError(409, "rule_snapshot_missing", "该任务没有完整的原始规则快照，请重新执行测试后复判")
+    if any((row.result or {}).get("execution_mode") == "live_model" for row in rows):
+        raise DesktopError(
+            409,
+            "live_rejudge_unsupported",
+            "真实模型批量运行包含规则与语义联合判定结果，不支持以确定性规则复判覆盖，请重新执行真实模型对照",
+        )
     by_run = task_events(db, rows)
     for run in rows:
         stored = run.result or {}
