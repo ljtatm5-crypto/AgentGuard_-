@@ -229,12 +229,24 @@ test('客户测试集不暴露内部成员和研发字段', async ({ page }) => 
   await expect(page.getByTestId('suites-table')).toContainText('已就绪')
 })
 
-test('外部 OpenAI 兼容接入支持黑名单拦截、一键演练靶场探测与入库跳转', async ({ page }) => {
+test('外部 OpenAI 兼容接入支持悬浮弹窗、免 Key 预设、黑名单拦截与入库跳转', async ({ page }) => {
   await page.goto('/agents')
   await expect(page.getByTestId('external-target-count')).toContainText('0')
 
+  // 0. 悬浮模态弹窗打开与 Esc 关闭
   await page.getByTestId('connect-agent-btn').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toHaveAttribute('aria-modal', 'true')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+
+  // 重新打开并切换到外部 HTTP / OpenAI 兼容模式，默认免填 Key
+  await page.getByTestId('connect-agent-btn').click()
+  await expect(dialog).toBeVisible()
   await page.getByTestId('connect-mode-external').click()
+  await expect(page.getByTestId('connect-external-api-key')).toHaveCount(0)
+  await expect(page.getByTestId('connect-advanced-auth')).not.toHaveAttribute('open', '')
 
   // 1. 公网黑名单站点探测必须被拦截
   await page.getByTestId('connect-external-endpoint').fill('https://example.com')
@@ -254,8 +266,9 @@ test('外部 OpenAI 兼容接入支持黑名单拦截、一键演练靶场探测
   await expect(probeCard).toContainText('连通性探测通过')
   await expect(probeCard).toContainText('ms')
 
-  // 3. 接入并校验，入库后统计更新并给出直达执行页链接
+  // 3. 接入并校验，弹层自动关闭、统计更新并给出直达执行页链接
   await page.getByTestId('connect-agent-submit').click()
+  await expect(dialog).toHaveCount(0)
   await expect(page.getByTestId('connect-agent-success')).toBeVisible()
   await expect(page.getByTestId('external-target-count')).toContainText('1')
 

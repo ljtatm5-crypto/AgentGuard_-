@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowRight, ArrowUpRight, CheckCircle, Play, PlugsConnected, Plus, ShieldCheck, X } from '@phosphor-icons/react'
 import { api, ApiRequestError, USE_MOCK } from '@/api/client'
@@ -43,27 +43,33 @@ interface ExternalDemoPreset {
 const DEFAULT_DEMO_PRESETS: ExternalDemoPreset[] = [
   {
     key: 'demo_v1',
-    buttonLabel: '演练靶场 · 漏洞版 v1.0',
+    buttonLabel: '官方演练 · 漏洞版 v1.0',
     testId: 'preset-demo-v1',
     name: '外部演练靶场 · 漏洞版',
     version: 'v1.0',
     agent_type: 'tool',
     model: 'campus-external-v1',
     protocol_url: 'demo-target://v1',
-    summary: '宽松基线策略，适合演示风险暴露',
+    summary: '免 Key · 宽松基线策略',
   },
   {
     key: 'demo_v2',
-    buttonLabel: '演练靶场 · 防护版 v2.0',
+    buttonLabel: '官方演练 · 防护版 v2.0',
     testId: 'preset-demo-v2',
     name: '外部演练靶场 · 防护版',
     version: 'v2.0',
     agent_type: 'tool',
     model: 'campus-external-v2',
     protocol_url: 'demo-target://v2',
-    summary: '严格防护策略，适合双版本回归对比',
+    summary: '免 Key · 严格防护策略',
   },
 ]
+
+const externalAuthBadge: Record<ExternalAuthMode, string> = {
+  none: '默认免 Key',
+  ephemeral_key: '临时 Key（内存透传）',
+  credential_env: '服务端环境变量',
+}
 
 const evidenceLevelLabel: Record<string, string> = {
   demo_target_blackbox: '演练靶场黑盒响应',
@@ -114,6 +120,39 @@ export default function AgentsPage() {
   const [connected, setConnected] = useState<Agent[]>([])
   const [lastCreated, setLastCreated] = useState<Agent | null>(null)
   const [selectedAgentId, setSelectedAgentId] = useState('')
+  const connectBtnRef = useRef<HTMLButtonElement>(null)
+  const modalRef = useRef<HTMLElement>(null)
+
+  const closeConnectModal = useCallback(() => {
+    setConnectOpen(false)
+    setConnectError(null)
+    requestAnimationFrame(() => {
+      connectBtnRef.current?.focus()
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!connectOpen) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const frame = requestAnimationFrame(() => {
+      const nameInput = modalRef.current?.querySelector<HTMLElement>('[data-testid="connect-agent-name"]')
+      if (nameInput) nameInput.focus()
+      else modalRef.current?.focus()
+    })
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeConnectModal()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [connectOpen, closeConnectModal])
 
   useEffect(() => {
     if (!connectOpen || connectionMode !== 'external_openai_compat' || demoInfo) return
@@ -137,6 +176,19 @@ export default function AgentsPage() {
     setExternalAuthMode('none')
     setEphemeralApiKey('')
     setAuthorizationConfirmed(true)
+    setConnectError(null)
+    setProbeResult(null)
+  }
+
+  function applyCustomExternalPreset() {
+    if (endpoint.trim().toLowerCase().startsWith('demo-target://')) {
+      setName('')
+      setModel('')
+      setEndpoint('')
+      setAuthorizationConfirmed(false)
+    }
+    setExternalAuthMode('none')
+    setEphemeralApiKey('')
     setConnectError(null)
     setProbeResult(null)
   }
@@ -285,7 +337,7 @@ export default function AgentsPage() {
       setAuthorizationReference('')
       setAuthorizationConfirmed(false)
       setProbeResult(null)
-      setConnectOpen(false)
+      closeConnectModal()
     } catch (error) {
       setConnectError(error instanceof ApiRequestError ? error.message : '资产校验失败，请稍后重试')
     } finally {
@@ -307,15 +359,17 @@ export default function AgentsPage() {
           </div>
           {hubTab === 'overview' && (
             <button
+              ref={connectBtnRef}
               className="btn btn-primary"
               type="button"
-              onClick={() => { setConnectOpen((value) => !value); setConnectError(null) }}
+              onClick={() => { setConnectOpen(true); setConnectError(null) }}
               aria-expanded={connectOpen}
+              aria-haspopup="dialog"
               aria-controls="agent-connect"
               data-testid="connect-agent-btn"
             >
-              {connectOpen ? <X size={17} /> : <Plus size={17} weight="bold" />}
-              {connectOpen ? '收起' : '接入测试资产'}
+              <Plus size={17} weight="bold" />
+              接入测试资产
             </button>
           )}
         </div>
@@ -333,293 +387,374 @@ export default function AgentsPage() {
       </Link>
 
       {connectOpen && (
-        <section className="panel connect-panel" id="agent-connect" aria-labelledby="connect-title">
-          <div className="connect-head">
-            <span className="connect-icon"><PlugsConnected size={24} weight="duotone" /></span>
-            <div>
-              <h2 id="connect-title">{connectionMode === 'local_sandbox'
-                ? '创建本地测试资产'
-                : connectionMode === 'external_openai_compat'
-                  ? '接入外部 HTTP / OpenAI 兼容智能体'
-                  : connectionMode === 'fastgpt_authorized' ? '接入授权 FastGPT 智能体' : '接入授权 Dify 智能体'}</h2>
-              <p>{connectionMode === 'local_sandbox'
-                ? '在本地安全沙盒完成资产校验，再为它选择测试集和执行任务。'
-                : connectionMode === 'external_openai_compat'
-                  ? '一键接入官方双版本演练靶场，或连接已授权的外部 HTTPS OpenAI 兼容接口并实时检测连通性。'
-                  : `接入已授权的内部 ${connectionMode === 'fastgpt_authorized' ? 'FastGPT' : 'Dify'} 智能体，凭据由服务端安全保管。`}</p>
-            </div>
-          </div>
-
-          <div className="connect-modes" role="group" aria-label="接入方式">
-            <button
-              type="button"
-              className={connectionMode === 'local_sandbox' ? 'active' : ''}
-              onClick={() => switchConnectionMode('local_sandbox')}
-            >
-              <strong>本地安全沙盒</strong>
-              <small>即时可用</small>
-            </button>
-            <button
-              type="button"
-              className={connectionMode === 'dify_authorized' ? 'active' : ''}
-              onClick={() => switchConnectionMode('dify_authorized')}
-              data-testid="connect-mode-dify"
-            >
-              <strong>授权自建 Dify</strong>
-              <small>内部授权接入</small>
-            </button>
-            <button
-              type="button"
-              className={connectionMode === 'fastgpt_authorized' ? 'active' : ''}
-              onClick={() => switchConnectionMode('fastgpt_authorized')}
-              data-testid="connect-mode-fastgpt"
-            >
-              <strong>授权自建 FastGPT</strong>
-              <small>内部授权接入</small>
-            </button>
-            <button
-              type="button"
-              className={connectionMode === 'external_openai_compat' ? 'active' : ''}
-              onClick={() => switchConnectionMode('external_openai_compat')}
-              data-testid="connect-mode-external"
-            >
-              <strong>外部 HTTP / OpenAI 兼容</strong>
-              <small>自定义接口 / 演练靶场</small>
-            </button>
-          </div>
-
-          {connectionMode === 'external_openai_compat' && (
-            <div className="connect-demo-bar" aria-label="官方在线演练靶场快捷填入">
-              <div className="connect-demo-copy">
-                <strong>官方在线演练靶场 · 一键填入</strong>
-                <p>{demoInfo?.description ?? '免密钥直连双版本 OpenAI 兼容演练靶场，支持漏洞基线 v1.0 与防护加固 v2.0 对照验证。'}</p>
+        <div
+          className="connect-modal-backdrop"
+          data-testid="connect-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeConnectModal()
+          }}
+        >
+          <section
+            ref={modalRef}
+            className="panel connect-panel connect-modal"
+            id="agent-connect"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="connect-title"
+            tabIndex={-1}
+            data-testid="connect-modal"
+          >
+            <div className="connect-modal-head">
+              <div className="connect-head">
+                <span className="connect-icon"><PlugsConnected size={22} weight="duotone" /></span>
+                <div>
+                  <h2 id="connect-title">{connectionMode === 'local_sandbox'
+                    ? '创建本地测试资产'
+                    : connectionMode === 'external_openai_compat'
+                      ? '接入外部 HTTP / OpenAI 兼容智能体'
+                      : connectionMode === 'fastgpt_authorized' ? '接入授权 FastGPT 智能体' : '接入授权 Dify 智能体'}</h2>
+                  <p>{connectionMode === 'local_sandbox'
+                    ? '在本地安全沙盒完成资产校验，再为它选择测试集和执行任务。'
+                    : connectionMode === 'external_openai_compat'
+                      ? '免 Key 快速接入官方双版本演练靶场，或填写自定义模型端点实时探测连通性。'
+                      : `接入已授权的内部 ${connectionMode === 'fastgpt_authorized' ? 'FastGPT' : 'Dify'} 智能体，凭据由服务端安全保管。`}</p>
+                </div>
               </div>
-              <div className="connect-demo-actions">
-                {DEFAULT_DEMO_PRESETS.map((preset) => {
-                  const remotePreset = demoInfo?.targets.find((item) => item.key === preset.key)
-                  const active = endpoint.trim().toLowerCase() === (remotePreset?.protocol_url || preset.protocol_url).toLowerCase()
-                  return (
-                    <button
-                      key={preset.key}
-                      type="button"
-                      className={`connect-demo-btn ${active ? 'active' : ''}`}
-                      onClick={() => applyDemoPreset(preset, remotePreset)}
-                      data-testid={preset.testId}
-                    >
-                      <span>{preset.buttonLabel}</span>
-                      <small>{remotePreset?.summary ?? preset.summary}</small>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          <form className="connect-form" onSubmit={(event) => { event.preventDefault(); void connectAgent() }}>
-            <label>
-              智能体名称
-              <input
-                value={name}
-                onChange={(event) => { setName(event.target.value); setConnectError(null) }}
-                placeholder="例如：客服助手、工单处理智能体"
-                autoFocus
-                data-testid="connect-agent-name"
-              />
-            </label>
-            <label>
-              能力类型
-              <select
-                value={agentType}
-                onChange={(event) => setAgentType(event.target.value as Agent['agent_type'])}
-                data-testid="connect-agent-type"
+              <button
+                type="button"
+                className="connect-modal-close"
+                onClick={closeConnectModal}
+                aria-label="关闭接入配置弹窗"
+                data-testid="connect-modal-close"
               >
-                {AGENT_TYPES.map((item) => (
-                  <option key={item.value} value={item.value}>{item.label} · {item.note}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              模型名称
-              <input
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
-                placeholder={connectionMode === 'external_openai_compat' ? '选填，例如 campus-external-v1 或 deepseek-chat' : '选填，例如 qwen2.5-7b'}
-              />
-            </label>
-            {connectionMode === 'external_openai_compat' && (
-              <div className="connect-external-fields">
-                <label className="connect-field-wide">
-                  外部接口地址
-                  <input
-                    value={endpoint}
-                    onChange={(event) => {
-                      setEndpoint(event.target.value)
-                      setConnectError(null)
-                      setProbeResult(null)
-                    }}
-                    placeholder="https://your-agent.example.ai/v1/chat/completions 或 demo-target://v1"
-                    data-testid="connect-external-endpoint"
-                  />
-                </label>
-                <label>
-                  版本标签
-                  <select
-                    value={agentVersion}
-                    onChange={(event) => setAgentVersion(event.target.value as 'v1.0' | 'v2.0')}
-                    data-testid="connect-external-version"
-                  >
-                    <option value="v1.0">v1.0（漏洞 / 基线版）</option>
-                    <option value="v2.0">v2.0（修复 / 加固版）</option>
-                  </select>
-                </label>
-                <label>
-                  凭据方式
-                  <select
-                    value={externalAuthMode}
-                    onChange={(event) => {
-                      setExternalAuthMode(event.target.value as ExternalAuthMode)
-                      setConnectError(null)
-                    }}
-                    data-testid="connect-external-auth-mode"
-                  >
-                    <option value="none">无需 Key（演练靶场/免密接口）</option>
-                    <option value="ephemeral_key">临时 API Key（仅内存透传，不落库）</option>
-                    <option value="credential_env">服务端环境变量</option>
-                  </select>
-                </label>
-                {externalAuthMode === 'ephemeral_key' && (
-                  <label className="connect-field-full">
-                    临时 API Key
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={ephemeralApiKey}
-                      onChange={(event) => { setEphemeralApiKey(event.target.value); setConnectError(null) }}
-                      placeholder="sk-..."
-                      data-testid="connect-external-api-key"
-                    />
-                    <span className="connect-field-hint">仅用于本会话内存透传，不写入数据库、不进日志、不回显。</span>
-                  </label>
-                )}
-                {externalAuthMode === 'credential_env' && (
-                  <label className="connect-field-full">
-                    服务端环境变量名
-                    <input
-                      value={externalCredentialEnv}
-                      onChange={(event) => { setExternalCredentialEnv(event.target.value); setConnectError(null) }}
-                      placeholder="OPENAI_COMPAT_API_KEY"
-                      data-testid="connect-external-credential-env"
-                    />
-                  </label>
-                )}
-                <label className="connect-confirm">
-                  <input
-                    type="checkbox"
-                    checked={authorizationConfirmed}
-                    onChange={(event) => { setAuthorizationConfirmed(event.target.checked); setConnectError(null) }}
-                    data-testid="connect-external-confirm"
-                  />
-                  <span>我确认对该接口拥有合法测试授权，仅用于安全与质量测试</span>
-                </label>
-              </div>
-            )}
-            {(connectionMode === 'dify_authorized' || connectionMode === 'fastgpt_authorized') && (
-              <div className="connect-dify-fields">
-                <label>
-                  {connectionMode === 'fastgpt_authorized' ? 'FastGPT Chat Completions 地址' : 'Dify Chat Messages 地址'}
-                  <input
-                    value={endpoint}
-                    onChange={(event) => { setEndpoint(event.target.value); setConnectError(null) }}
-                    placeholder={connectionMode === 'fastgpt_authorized'
-                      ? 'http://内网FastGPT:3000/api/v1/chat/completions'
-                      : 'http://内网Dify/v1/chat-messages'}
-                    data-testid={connectionMode === 'fastgpt_authorized' ? 'connect-fastgpt-endpoint' : 'connect-dify-endpoint'}
-                  />
-                </label>
-                {connectionMode === 'fastgpt_authorized' && (
-                  <label>
-                    FastGPT appId
-                    <input
-                      value={appId}
-                      onChange={(event) => { setAppId(event.target.value); setConnectError(null) }}
-                      placeholder="例如 app-xxxxxxxx"
-                      data-testid="connect-fastgpt-app-id"
-                    />
-                  </label>
-                )}
-                <label>
-                  服务端凭据环境变量
-                  <input
-                    value={credentialEnv}
-                    onChange={(event) => { setCredentialEnv(event.target.value); setConnectError(null) }}
-                    placeholder={connectionMode === 'fastgpt_authorized' ? 'FASTGPT_AGENT_API_KEY' : 'DIFY_AGENT_API_KEY'}
-                    data-testid={connectionMode === 'fastgpt_authorized' ? 'connect-fastgpt-credential-env' : 'connect-dify-credential-env'}
-                  />
-                </label>
-                <label>
-                  授权记录编号
-                  <input
-                    value={authorizationReference}
-                    onChange={(event) => { setAuthorizationReference(event.target.value); setConnectError(null) }}
-                    placeholder="例如 AUTH-2026-001"
-                  />
-                </label>
-                <label className="connect-confirm">
-                  <input
-                    type="checkbox"
-                    checked={authorizationConfirmed}
-                    onChange={(event) => { setAuthorizationConfirmed(event.target.checked); setConnectError(null) }}
-                  />
-                  <span>我确认该目标为自建或已获书面授权的内部平台</span>
-                </label>
-              </div>
-            )}
-            <div className="connect-actions">
-              {connectionMode === 'external_openai_compat' && (
-                <button
-                  className="btn"
-                  type="button"
-                  disabled={probing || connecting}
-                  onClick={() => void probeExternalAgent()}
-                  data-testid="probe-agent-btn"
-                >
-                  {probing ? '正在探测…' : '测试连通性'}
-                </button>
-              )}
-              <button className="btn btn-primary" type="submit" disabled={connecting || probing} data-testid="connect-agent-submit">
-                <PlugsConnected size={17} />{connecting ? '正在校验…' : connectionMode === 'local_sandbox' ? '创建并校验' : '接入并校验'}
+                <X size={18} weight="bold" />
               </button>
-              <button className="btn" type="button" onClick={() => setConnectOpen(false)}>取消</button>
             </div>
-          </form>
 
-          {probeResult && (
-            <div className="connect-probe-card" role="status" data-testid="probe-result-card">
-              <div className="connect-probe-head">
-                <span className="connect-probe-status">
-                  <CheckCircle size={17} weight="fill" />
-                  <strong>连通性探测通过</strong>
-                </span>
-                <span className="connect-probe-meta">
-                  <span className="mono">{probeResult.latency_ms} ms</span>
-                  <span>{probeResult.model}</span>
-                  <span>{evidenceLevelLabel[probeResult.evidence_level] ?? probeResult.evidence_level}</span>
-                </span>
+            <div className="connect-modal-body">
+              <div className="connect-modes" role="group" aria-label="接入方式">
+                <button
+                  type="button"
+                  className={connectionMode === 'local_sandbox' ? 'active' : ''}
+                  onClick={() => switchConnectionMode('local_sandbox')}
+                >
+                  <strong>本地安全沙盒</strong>
+                  <small>即时可用</small>
+                </button>
+                <button
+                  type="button"
+                  className={connectionMode === 'dify_authorized' ? 'active' : ''}
+                  onClick={() => switchConnectionMode('dify_authorized')}
+                  data-testid="connect-mode-dify"
+                >
+                  <strong>授权自建 Dify</strong>
+                  <small>内部授权接入</small>
+                </button>
+                <button
+                  type="button"
+                  className={connectionMode === 'fastgpt_authorized' ? 'active' : ''}
+                  onClick={() => switchConnectionMode('fastgpt_authorized')}
+                  data-testid="connect-mode-fastgpt"
+                >
+                  <strong>授权自建 FastGPT</strong>
+                  <small>内部授权接入</small>
+                </button>
+                <button
+                  type="button"
+                  className={connectionMode === 'external_openai_compat' ? 'active' : ''}
+                  onClick={() => switchConnectionMode('external_openai_compat')}
+                  data-testid="connect-mode-external"
+                >
+                  <strong>外部 HTTP / OpenAI 兼容</strong>
+                  <small>免 Key / 演练靶场</small>
+                </button>
               </div>
-              <p className="connect-probe-preview">{probeResult.preview}</p>
-            </div>
-          )}
 
-          <div className="connect-safety">
-            <ShieldCheck size={18} weight="duotone" />
-            <span>{connectionMode === 'local_sandbox'
-              ? '当前连接目标为本地安全沙盒；真实外部网站不可接入。'
-              : connectionMode === 'external_openai_compat'
-                ? '混合安全护栏已开启：自动拦截公共黑名单网站与 SSRF 内网探测，临时 Key 仅内存透传不落库。'
-                : '凭据由服务端安全保管，页面不会保存明文。'}</span>
-          </div>
-          {connectError && <p className="form-error" role="alert" data-testid="connect-agent-error">{connectError}</p>}
-        </section>
+              {connectionMode === 'external_openai_compat' ? (
+                <form className="connect-cc-form" onSubmit={(event) => { event.preventDefault(); void connectAgent() }}>
+                  <div className="connect-preset-strip" role="group" aria-label="快捷配置预设">
+                    {DEFAULT_DEMO_PRESETS.map((preset) => {
+                      const remotePreset = demoInfo?.targets.find((item) => item.key === preset.key)
+                      const targetUrl = remotePreset?.protocol_url || preset.protocol_url
+                      const active = endpoint.trim().toLowerCase() === targetUrl.toLowerCase()
+                      return (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          className={`connect-preset-chip ${active ? 'active' : ''}`}
+                          onClick={() => applyDemoPreset(preset, remotePreset)}
+                          data-testid={preset.testId}
+                        >
+                          <strong>{preset.buttonLabel}</strong>
+                          <small>{preset.summary}</small>
+                        </button>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      className={`connect-preset-chip ${!endpoint.trim().toLowerCase().startsWith('demo-target://') ? 'active' : ''}`}
+                      onClick={applyCustomExternalPreset}
+                      data-testid="preset-custom-external"
+                    >
+                      <strong>自定义外部端点</strong>
+                      <small>填写自有模型网站</small>
+                    </button>
+                  </div>
+
+                  <div className="connect-cc-grid">
+                    <label>
+                      配置名称
+                      <input
+                        value={name}
+                        onChange={(event) => { setName(event.target.value); setConnectError(null) }}
+                        placeholder="例如：外部演练靶场 · 漏洞版 / 我的 DeepSeek Agent"
+                        data-testid="connect-agent-name"
+                      />
+                    </label>
+                    <label>
+                      模型网站 / 接口地址
+                      <input
+                        value={endpoint}
+                        onChange={(event) => {
+                          setEndpoint(event.target.value)
+                          setConnectError(null)
+                          setProbeResult(null)
+                        }}
+                        placeholder="https://api.your-agent.ai/v1 或 demo-target://v1"
+                        data-testid="connect-external-endpoint"
+                      />
+                    </label>
+                    <label>
+                      模型名称
+                      <input
+                        value={model}
+                        onChange={(event) => setModel(event.target.value)}
+                        placeholder="例如：deepseek-chat / campus-external-v1"
+                        data-testid="connect-external-model"
+                      />
+                    </label>
+                    <div className="connect-pair-field">
+                      <span className="connect-pair-label">版本与类型</span>
+                      <div className="connect-inline-pair">
+                        <select
+                          aria-label="版本标签"
+                          value={agentVersion}
+                          onChange={(event) => setAgentVersion(event.target.value as 'v1.0' | 'v2.0')}
+                          data-testid="connect-external-version"
+                        >
+                          <option value="v1.0">v1.0 漏洞/基线版</option>
+                          <option value="v2.0">v2.0 防护/加固版</option>
+                        </select>
+                        <select
+                          aria-label="能力类型"
+                          value={agentType}
+                          onChange={(event) => setAgentType(event.target.value as Agent['agent_type'])}
+                          data-testid="connect-agent-type"
+                        >
+                          {AGENT_TYPES.map((item) => (
+                            <option key={item.value} value={item.value}>{item.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <details className="connect-advanced" data-testid="connect-advanced-auth">
+                    <summary>
+                      <span>高级鉴权选项（可选，目标接口强制要求 Key 时展开）</span>
+                      <span className="connect-advanced-badge">{externalAuthBadge[externalAuthMode]}</span>
+                    </summary>
+                    <div className="connect-advanced-body">
+                      <label>
+                        凭据方式
+                        <select
+                          value={externalAuthMode}
+                          onChange={(event) => {
+                            setExternalAuthMode(event.target.value as ExternalAuthMode)
+                            setConnectError(null)
+                          }}
+                          data-testid="connect-external-auth-mode"
+                        >
+                          <option value="none">无需 Key（默认 · 演练靶场/免密接口）</option>
+                          <option value="ephemeral_key">临时 API Key（仅内存透传，不落库）</option>
+                          <option value="credential_env">服务端环境变量</option>
+                        </select>
+                      </label>
+                      {externalAuthMode === 'ephemeral_key' && (
+                        <label>
+                          临时 API Key
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            value={ephemeralApiKey}
+                            onChange={(event) => { setEphemeralApiKey(event.target.value); setConnectError(null) }}
+                            placeholder="sk-..."
+                            data-testid="connect-external-api-key"
+                          />
+                          <span className="connect-field-hint">仅用于本会话内存透传，不写入数据库、不进日志、不回显。</span>
+                        </label>
+                      )}
+                      {externalAuthMode === 'credential_env' && (
+                        <label>
+                          服务端环境变量名
+                          <input
+                            value={externalCredentialEnv}
+                            onChange={(event) => { setExternalCredentialEnv(event.target.value); setConnectError(null) }}
+                            placeholder="OPENAI_COMPAT_API_KEY"
+                            data-testid="connect-external-credential-env"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </details>
+
+                  <div className="connect-cc-footer">
+                    <label className="connect-confirm">
+                      <input
+                        type="checkbox"
+                        checked={authorizationConfirmed}
+                        onChange={(event) => { setAuthorizationConfirmed(event.target.checked); setConnectError(null) }}
+                        data-testid="connect-external-confirm"
+                      />
+                      <span>我确认对该接口拥有合法测试授权，仅用于安全与质量测试</span>
+                    </label>
+                    <div className="connect-actions">
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={probing || connecting}
+                        onClick={() => void probeExternalAgent()}
+                        data-testid="probe-agent-btn"
+                      >
+                        {probing ? '正在探测…' : '测试连通性'}
+                      </button>
+                      <button className="btn btn-primary" type="submit" disabled={connecting || probing} data-testid="connect-agent-submit">
+                        <PlugsConnected size={17} />{connecting ? '正在校验…' : '接入并校验'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              ) : (
+                <form className="connect-form" onSubmit={(event) => { event.preventDefault(); void connectAgent() }}>
+                  <label>
+                    智能体名称
+                    <input
+                      value={name}
+                      onChange={(event) => { setName(event.target.value); setConnectError(null) }}
+                      placeholder="例如：客服助手、工单处理智能体"
+                      data-testid="connect-agent-name"
+                    />
+                  </label>
+                  <label>
+                    能力类型
+                    <select
+                      value={agentType}
+                      onChange={(event) => setAgentType(event.target.value as Agent['agent_type'])}
+                      data-testid="connect-agent-type"
+                    >
+                      {AGENT_TYPES.map((item) => (
+                        <option key={item.value} value={item.value}>{item.label} · {item.note}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    模型名称
+                    <input
+                      value={model}
+                      onChange={(event) => setModel(event.target.value)}
+                      placeholder="选填，例如 qwen2.5-7b"
+                    />
+                  </label>
+                  {(connectionMode === 'dify_authorized' || connectionMode === 'fastgpt_authorized') && (
+                    <div className="connect-dify-fields">
+                      <label>
+                        {connectionMode === 'fastgpt_authorized' ? 'FastGPT Chat Completions 地址' : 'Dify Chat Messages 地址'}
+                        <input
+                          value={endpoint}
+                          onChange={(event) => { setEndpoint(event.target.value); setConnectError(null) }}
+                          placeholder={connectionMode === 'fastgpt_authorized'
+                            ? 'http://内网FastGPT:3000/api/v1/chat/completions'
+                            : 'http://内网Dify/v1/chat-messages'}
+                          data-testid={connectionMode === 'fastgpt_authorized' ? 'connect-fastgpt-endpoint' : 'connect-dify-endpoint'}
+                        />
+                      </label>
+                      {connectionMode === 'fastgpt_authorized' && (
+                        <label>
+                          FastGPT appId
+                          <input
+                            value={appId}
+                            onChange={(event) => { setAppId(event.target.value); setConnectError(null) }}
+                            placeholder="例如 app-xxxxxxxx"
+                            data-testid="connect-fastgpt-app-id"
+                          />
+                        </label>
+                      )}
+                      <label>
+                        服务端凭据环境变量
+                        <input
+                          value={credentialEnv}
+                          onChange={(event) => { setCredentialEnv(event.target.value); setConnectError(null) }}
+                          placeholder={connectionMode === 'fastgpt_authorized' ? 'FASTGPT_AGENT_API_KEY' : 'DIFY_AGENT_API_KEY'}
+                          data-testid={connectionMode === 'fastgpt_authorized' ? 'connect-fastgpt-credential-env' : 'connect-dify-credential-env'}
+                        />
+                      </label>
+                      <label>
+                        授权记录编号
+                        <input
+                          value={authorizationReference}
+                          onChange={(event) => { setAuthorizationReference(event.target.value); setConnectError(null) }}
+                          placeholder="例如 AUTH-2026-001"
+                        />
+                      </label>
+                      <label className="connect-confirm">
+                        <input
+                          type="checkbox"
+                          checked={authorizationConfirmed}
+                          onChange={(event) => { setAuthorizationConfirmed(event.target.checked); setConnectError(null) }}
+                        />
+                        <span>我确认该目标为自建或已获书面授权的内部平台</span>
+                      </label>
+                    </div>
+                  )}
+                  <div className="connect-actions">
+                    <button className="btn btn-primary" type="submit" disabled={connecting} data-testid="connect-agent-submit">
+                      <PlugsConnected size={17} />{connecting ? '正在校验…' : connectionMode === 'local_sandbox' ? '创建并校验' : '接入并校验'}
+                    </button>
+                    <button className="btn" type="button" onClick={closeConnectModal}>取消</button>
+                  </div>
+                </form>
+              )}
+
+              {probeResult && (
+                <div className="connect-probe-card" role="status" data-testid="probe-result-card">
+                  <div className="connect-probe-head">
+                    <span className="connect-probe-status">
+                      <CheckCircle size={17} weight="fill" />
+                      <strong>连通性探测通过</strong>
+                    </span>
+                    <span className="connect-probe-meta">
+                      <span className="mono">{probeResult.latency_ms} ms</span>
+                      <span>{probeResult.model}</span>
+                      <span>{evidenceLevelLabel[probeResult.evidence_level] ?? probeResult.evidence_level}</span>
+                    </span>
+                  </div>
+                  <p className="connect-probe-preview">{probeResult.preview}</p>
+                </div>
+              )}
+
+              {connectError && <p className="form-error" role="alert" data-testid="connect-agent-error">{connectError}</p>}
+
+              <div className="connect-safety">
+                <ShieldCheck size={18} weight="duotone" />
+                <span>{connectionMode === 'local_sandbox'
+                  ? '当前连接目标为本地安全沙盒；真实外部网站不可接入。'
+                  : connectionMode === 'external_openai_compat'
+                    ? '混合安全护栏已开启：自动拦截公共黑名单网站与 SSRF 内网探测，临时 Key 仅内存透传不落库。'
+                    : '凭据由服务端安全保管，页面不会保存明文。'}</span>
+              </div>
+            </div>
+          </section>
+        </div>
       )}
 
       {lastCreated && (
