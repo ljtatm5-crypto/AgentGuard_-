@@ -1,14 +1,15 @@
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import agents, assistant, authorizations, desktop, findings, metrics, runs, suites
+from app.api import agents, assistant, authorizations, demo_target, desktop, findings, metrics, real_agent, runs, suites
 from app.core.config import get_settings
 from app.db.session import SessionLocal, check_db_connection, init_db
 from app.security.access import WriteAccessMiddleware
 from app.services.seed import ensure_demo_data
-from app.services.desktop_contract import ensure_desktop_data
+from app.services.desktop_contract import ensure_default_p0_comparison, ensure_desktop_data
 from app.services.xiaoan.knowledge_loader import ensure_assistant_schema, ensure_xiaoan_knowledge
 
 settings = get_settings()
@@ -23,6 +24,7 @@ async def lifespan(_: FastAPI):
     try:
         ensure_demo_data(db)
         ensure_desktop_data(db)
+        ensure_default_p0_comparison(db)
         if settings.xiaoan_enabled:
             ensure_assistant_schema(db)
             ensure_xiaoan_knowledge(db)
@@ -74,6 +76,15 @@ def capabilities():
         "auto_create_schema": settings.db_auto_create,
         "environment": settings.environment,
         "llm_enabled": settings.llm_enabled,
+        "llm_configured": bool(settings.llm_enabled and settings.llm_chat_url and settings.llm_model and settings.llm_api_key_env and os.getenv(settings.llm_api_key_env)),
+        "llm_model": settings.llm_model or None,
+        "real_agent_enabled": settings.real_agent_enabled,
+        "real_agent_configured": bool(settings.real_agent_enabled and settings.llm_enabled and settings.llm_model and settings.llm_api_key_env and os.getenv(settings.llm_api_key_env)),
+        "real_agent_model": settings.llm_model or None,
+        "real_agent_endpoint": settings.llm_chat_url or None,
+        "real_agent_max_tokens": settings.real_agent_max_tokens,
+        "external_https_targets_enabled": settings.allow_external_https_targets,
+        "demo_target_enabled": settings.demo_target_enabled,
         "write_token_configured": bool(settings.write_token.strip()),
         "private_reads_require_auth": not settings.allow_anonymous_writes,
         "rate_limit_scope": "per_process",
@@ -91,4 +102,6 @@ app.include_router(runs.router, prefix="/api")
 app.include_router(findings.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(desktop.router, prefix="/api/v2")
+app.include_router(demo_target.router)
 app.include_router(assistant.router, prefix="/api/v2")
+app.include_router(real_agent.router, prefix="/api/v2")

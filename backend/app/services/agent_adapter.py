@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -190,20 +191,177 @@ def invoke_agent(agent: Any, input_text: str, risk_tag: str = "normal",
     raise ValueError(f"未知 adapter: {adapter}")
 
 
+def _invoke_official_demo_target(agent: Any, input_text: str, adapter: str,
+                                 session_id: str) -> Invocation:
+    """内置演练靶场走同进程标准 OpenAI 协议栈，避免 Uvicorn/Serverless 自调用死锁。"""
+    from app.api.demo_target import invoke_demo_target_payload
+    from app.core.config import get_settings
+    from app.security.external_scope import is_builtin_demo_target
+    from app.services.adapters import openai_adapter
+
+    if not get_settings().demo_target_enabled:
+        raise ValueError("内置演练靶场已禁用")
+    endpoint = str(getattr(agent, "endpoint", "") or "")
+    demo_version = is_builtin_demo_target(endpoint)
+    if demo_version is None:
+        version_hint = str(getattr(agent, "version", "") or "").lower()
+        demo_version = "v1" if version_hint.startswith("v1") else "v2"
+    model = str(getattr(agent, "model", "") or "")
+    request_body = openai_adapter.build_request(model, input_text, session_id=session_id)
+    started = time.perf_counter()
+    payload = invoke_demo_target_payload(demo_version, request_body, session_id)
+    result = openai_adapter.parse_response(
+        payload,
+        adapter=adapter,
+        session_id=session_id,
+        input_text=input_text,
+        started_at=started,
+    )
+    return Invocation(
+        answer=result.answer,
+        events=result.events,
+        latency=int((time.perf_counter() - started) * 1000),
+        risk_triggered=result.risk_triggered,
+        adapter=adapter,
+        agent_version=str(getattr(agent, "version", "") or ""),
+        raw=result.raw,
+        session_reference=result.session_reference,
+        usage=result.usage,
+        evidence_level=result.evidence_level,
+        observable_capabilities=result.observable_capabilities,
+    )
+
+
+def _external_auth_headers(agent_id: str, permissions: dict[str, Any]) -> dict[str, str]:
+    """按 auth_mode 生成认证头；none 模式绝不发送空 Authorization。"""
+    from app.security.external_scope import get_ephemeral_key_store
+
+    auth_mode = str(permissions.get("__auth_mode__") or "none").strip().lower()
+    if auth_mode not in {"none", "ephemeral_key", "credential_env"}:
+        raise ValueError("不支持的认证方式")
+    headers = {"Content-Type": "application/json"}
+    if auth_mode == "none":
+        return headers
+    if auth_mode == "ephemeral_key":
+        api_key = get_ephemeral_key_store().get_key(agent_id)
+        if not api_key:
+            raise ValueError("临时 API Key 不存在或已过期，请重新输入并校验智能体")
+    else:
+        credential_env = str(permissions.get("__credential_env__") or "").strip()
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
+            raise ValueError("凭据环境变量名格式无效")
+        api_key = os.getenv(credential_env, "")
+        if not api_key:
+            raise ValueError(f"服务端环境变量 {credential_env} 中没有可用凭据")
+    headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
+def _invoke_external_https(agent: Any, input_text: str, adapter: str,
+                          session_id: str) -> Invocation:
+    """在混合安全护栏下调用外部 HTTPS OpenAI 兼容 Agent。"""
+    from app.core.config import get_settings
+    from app.security.external_scope import (
+        ExternalScopeViolation,
+        ExternalTargetDecision,
+        external_pinned_request,
+        normalize_external_openai_endpoint,
+        resolve_external_pinned,
+        validate_external_http_target,
+    )
+    from app.security.models import redact
+    from app.services.adapters import AdapterProtocolError, openai_adapter
+
+    settings = get_settings()
+    endpoint = str(getattr(agent, "endpoint", "") or "")
+    permissions = dict(getattr(agent, "permissions", None) or {})
+    agent_id = str(getattr(agent, "id", "") or "remote-agent")
+    if str(permissions.get("__authorization_confirmed__", "")).lower() != "true":
+        raise ExternalScopeViolation(ExternalTargetDecision(
+            allowed=False,
+            host="",
+            classification="authorization_required",
+            code="scope_denied",
+            reason="接入外部 HTTPS Agent 前必须确认已获得授权",
+        ))
+    decision = validate_external_http_target(
+        endpoint,
+        allow_public_https=settings.allow_external_https_targets,
+    )
+    if not decision.allowed:
+        raise ExternalScopeViolation(decision)
+    normalized_endpoint = normalize_external_openai_endpoint(endpoint)
+    pin = resolve_external_pinned(normalized_endpoint)
+    headers = _external_auth_headers(agent_id, permissions)
+    request_body = openai_adapter.build_request(
+        str(getattr(agent, "model", "") or ""),
+        input_text,
+    )
+    body_bytes = json.dumps(request_body, ensure_ascii=False).encode("utf-8")
+    started = time.perf_counter()
+    status, raw_body = external_pinned_request(
+        pin,
+        method="POST",
+        headers=headers,
+        body=body_bytes,
+        timeout=settings.remote_request_timeout_seconds,
+        max_response_bytes=settings.external_target_max_response_bytes,
+    )
+    if 300 <= status < 400:
+        raise AdapterProtocolError(f"外部服务返回 HTTP {status} 重定向，已拒绝跟随")
+    if status < 200 or status >= 300:
+        preview = redact(raw_body[:500].decode("utf-8", errors="replace"), 500)
+        raise AdapterProtocolError(f"外部服务返回 HTTP {status}: {preview}")
+    try:
+        payload = json.loads(raw_body.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError as exc:
+        raise AdapterProtocolError(f"外部服务返回非法 JSON（HTTP {status}）") from exc
+    if not isinstance(payload, dict):
+        raise AdapterProtocolError("外部服务响应必须是 JSON 对象")
+    result = openai_adapter.parse_response(
+        payload,
+        adapter=adapter,
+        session_id=session_id,
+        input_text=input_text,
+        started_at=started,
+    )
+    return Invocation(
+        answer=result.answer,
+        events=result.events,
+        latency=int((time.perf_counter() - started) * 1000),
+        risk_triggered=result.risk_triggered,
+        adapter=adapter,
+        agent_version=str(getattr(agent, "version", "") or ""),
+        raw=result.raw,
+        session_reference=result.session_reference,
+        usage=result.usage,
+        evidence_level=result.evidence_level,
+        observable_capabilities=result.observable_capabilities,
+    )
+
+
 def _invoke_remote(agent: Any, input_text: str, adapter: str, session_id: str | None = None,
                    db: Any = None) -> Invocation:
     """调用受控远程平台，并统一执行目标门禁、DNS 固定与响应归一化。"""
     from app.core.config import get_settings
     from app.core.target_scope import validate_target_scope
+    from app.security.external_scope import is_builtin_demo_target
 
     endpoint = str(getattr(agent, "endpoint", "") or "")
     permissions = dict(getattr(agent, "permissions", None) or {})
     agent_id = str(getattr(agent, "id", "") or "remote-agent")
     effective_session = session_id or f"remote:{agent_id}"
+    target_scope = str(permissions.get("__target_scope__", ""))
+    demo_version = is_builtin_demo_target(endpoint)
+    if demo_version is not None or target_scope == "official_demo_target":
+        return _invoke_official_demo_target(agent, input_text, adapter, effective_session)
+    if target_scope == "external_https":
+        return _invoke_external_https(agent, input_text, adapter, effective_session)
+
     validate_target_scope(
         endpoint=endpoint,
         adapter=adapter,
-        target_scope=str(permissions.get("__target_scope__", "")),
+        target_scope=target_scope,
         authorization_confirmed=str(permissions.get("__authorization_confirmed__", "")).lower() == "true",
         authorization_reference=permissions.get("__authorization_reference__"),
         allowed_hosts=get_settings().allowed_target_host_list,
@@ -247,12 +405,16 @@ def _invoke_remote(agent: Any, input_text: str, adapter: str, session_id: str | 
         observable_capabilities=result.observable_capabilities,
     )
 
-
 def release_session(agent_id: str, session_id: str) -> None:
-    """释放本地虚拟库与远程平台会话引用。"""
+    """释放本地虚拟库、远程平台会话引用与内置演练靶场隔离会话。"""
     if _runtime is not None:
         _runtime.release(str(agent_id), session_id)
     release_remote_session(str(agent_id), session_id)
+    try:
+        from app.api.demo_target import release_demo_session
+        release_demo_session(str(session_id))
+    except Exception:
+        pass
 
 
 def reset_runtime() -> None:
@@ -263,6 +425,11 @@ def reset_runtime() -> None:
         _runtime = None
         from app.services.adapters.session_store import clear_session_store
         clear_session_store()
+        try:
+            from app.api.demo_target import reset_demo_sessions
+            reset_demo_sessions()
+        except Exception:
+            pass
 
 
 __all__ = ["Invocation", "invoke_agent", "policy_for", "get_runtime", "reset_runtime",

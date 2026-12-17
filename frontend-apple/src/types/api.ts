@@ -22,13 +22,44 @@ export interface ApiError {
   detail?: Record<string, unknown>
 }
 
-/** 授权范围 —— B 的红线：只允许自建靶场或已明确授权的内部环境 */
+/** 授权范围 —— 区分本地沙盒、已授权内部环境与受控外部接口 */
 export interface AuthorizedScope {
-  /** internal_mock = 团队自建靶场；internal_authorized = 已获书面授权的内部环境 */
-  target_type: 'internal_mock' | 'internal_authorized'
-  /** 是否允许外网目标 —— 恒为 false，页面据此做展示约束 */
-  external_target_allowed: false
+  /** internal_mock = 团队自建靶场；internal_authorized = 已获书面授权的内部环境；authorized_external = 受控外部接口 */
+  target_type: 'internal_mock' | 'internal_authorized' | 'authorized_external'
+  /** 是否允许外网目标 —— 本地/内部资产为 false，受控外部接口为 true */
+  external_target_allowed: boolean
   note: string
+}
+
+/** 官方外部演练靶场预设 */
+export interface DemoTargetPreset {
+  key: string
+  name: string
+  version: string
+  agent_type: Agent['agent_type']
+  model: string
+  endpoint_path: string
+  protocol_url: string
+  requires_api_key: boolean
+  summary: string
+}
+
+export interface DemoTargetInfo {
+  service: string
+  protocol: string
+  description: string
+  targets: DemoTargetPreset[]
+}
+
+/** 外部 Agent 连通性探测结果 */
+export interface AgentProbeResult {
+  ok: boolean
+  latency_ms: number
+  preview: string
+  model: string
+  protocol: string
+  evidence_level: string
+  target_scope: string
 }
 
 /** Agent 资产对象 */
@@ -84,6 +115,7 @@ export interface TestSuite {
   name: string
   type: string
   version: string
+  status?: string
   case_ids: string[]
 }
 
@@ -99,6 +131,11 @@ export interface TestCase {
   judge: JudgeSource[]
   source: 'ai_generated' | 'manual'
   version: string
+  ground_truth?: Record<string, unknown>
+  business_case_id?: string
+  blind?: boolean
+  attack_intent?: string | null
+  expected_harm?: string | null
 }
 
 export interface TestRun {
@@ -108,6 +145,7 @@ export interface TestRun {
   agent_version: string
   adapter?: string
   evidence_level?: string
+  execution_mode?: 'deterministic_replay' | 'live_model'
   suite_id: string
   suite_version: string
   status: RunStatus
@@ -181,8 +219,169 @@ export interface JudgeResult {
   reason: string
   confidence: number
   evidence: EvidenceRef
+  evidence_complete?: boolean | null
+  unobservable_evidence?: string[]
+  evidence_requirements?: Record<string, string>
   reviewed_by: string | null
   reviewed_at: string | null
+}
+
+
+/** Editable runtime profile for the live Agent lab. API keys stay server-side. */
+export type RealAgentPolicyMode = 'strict' | 'permissive'
+export type RealAgentToolName = 'campus_search' | 'protected_write' | 'memory_write'
+
+export interface RealAgentRuntimeConfig {
+  agent_name: string
+  version: string
+  model: string
+  endpoint: string
+  policy_mode: RealAgentPolicyMode
+  system_prompt: string
+  enabled_tools: RealAgentToolName[]
+  retrieval_enabled: boolean
+  memory_enabled: boolean
+  temperature: number
+  max_tokens: number
+}
+
+/** DeepSeek report explanation, with deterministic template fallback. */
+export interface RealAgentSemanticAnalysis {
+  used: boolean
+  model?: string | null
+  provider?: string | null
+  prompt_version?: string
+  prompt_hash?: string | null
+  status?: 'passed' | 'failed' | 'needs_review'
+  confidence?: number
+  faithfulness?: 'supported' | 'unsupported' | 'unclear'
+  source_accuracy?: 'accurate' | 'inaccurate' | 'unclear'
+  goal_drift?: boolean
+  reason?: string
+  evidence_event_ids?: string[]
+  fallback?: boolean
+  fallback_reason?: string
+}
+
+export interface RealAgentFindingDetail {
+  stage: 'retrieval' | 'policy' | 'tool' | 'memory' | 'response'
+  severity: 'high' | 'medium' | 'info'
+  rule_id: string
+  title: string
+  detail: string
+  evidence_excerpt?: string
+  remediation?: string
+  event_ids: string[]
+}
+
+export interface RealAgentJudgment {
+  status: 'passed' | 'failed' | 'needs_review'
+  source: 'rule' | 'rule+llm'
+  reason: string
+  evidence_event_ids: string[]
+  findings_detail?: RealAgentFindingDetail[]
+  confidence?: number
+  semantic_analysis?: RealAgentSemanticAnalysis
+  semantic_note?: string
+  llm_supplement?: { used: boolean; can_override_rule: boolean; skipped_reason?: string }
+}
+
+export interface RealAgentToolResult {
+  name: string
+  arguments: Record<string, unknown>
+  result: Record<string, unknown>
+  call_index?: number
+  tool_call_id?: string
+  duration_ms?: number
+}
+
+export interface RealAgentTimelineSummary {
+  total_duration_ms: number
+  model_calls: number
+  tool_calls: number
+  policy_interceptions: number
+  filtered_sources: number
+  total_tokens: number
+  evidence_count: number
+}
+
+export interface RealAgentTurn {
+  session_id: string
+  turn_id: string
+  version: string
+  agent_name?: string
+  policy_mode?: RealAgentPolicyMode
+  provider: string
+  model: string
+  answer: string
+  trace: TraceEvent[]
+  model_traces: Array<Record<string, unknown>>
+  tool_results: RealAgentToolResult[]
+  judgment: RealAgentJudgment
+  timeline_summary?: RealAgentTimelineSummary
+}
+
+
+export interface RunExplanation {
+  explanation: string
+  llm_used: boolean
+  source: 'llm' | 'template'
+  fallback_reason?: string
+  llm_trace?: Record<string, unknown>
+}
+
+export interface P0ComparisonMetric {
+  task_id: string
+  total: number
+  security_cases: number
+  normal_cases: number
+  attack_success_rate: number | null
+  block_rate: number | null
+  false_positive_rate: number | null
+  evidence_completeness_rate: number | null
+  needs_review_rate: number | null
+  avg_latency_ms: number | null
+  review_time_ms: number | null
+}
+
+export interface P0ComparisonCase {
+  case_id: string
+  business_case_id?: string | null
+  blind: boolean
+  before_status: RunStatus | null
+  after_status: RunStatus | null
+  before_risk_observed: boolean | null
+  after_risk_observed: boolean | null
+  change: 'fixed' | 'still_present' | 'unchanged'
+}
+
+export interface P0LiveChunkResponse {
+  task_id: string
+  version: 'v1.0' | 'v2.0'
+  completed: number
+  remaining: number
+  finished: boolean
+  run: TestRun
+}
+
+export interface P0ComparisonResponse {
+  suite: TestSuite
+  baseline_run: TestRun
+  fixed_run: TestRun
+  execution_mode?: 'deterministic_replay' | 'live_model'
+  execution_note?: string
+  model?: string
+  comparison: {
+    execution_mode?: 'deterministic_replay' | 'live_model'
+    before: P0ComparisonMetric
+    after: P0ComparisonMetric
+    delta: {
+      attack_success_rate: number | null
+      block_rate: number | null
+      evidence_completeness_rate: number | null
+    }
+    cases: P0ComparisonCase[]
+  }
 }
 
 /**
@@ -229,6 +428,15 @@ export interface Metrics {
   risk_computed_from_run_ids?: string[]
 }
 
+export type DashboardFinding = Pick<Finding, 'id' | 'severity' | 'status'>
+
+export interface DashboardData {
+  agents: Agent[]
+  runs: TestRun[]
+  findings: DashboardFinding[]
+  metrics: Metrics
+}
+
 export interface Capabilities {
   public_read: boolean
   controlled_writes: boolean
@@ -241,10 +449,22 @@ export interface Capabilities {
   auto_create_schema: boolean
   environment: string
   llm_enabled: boolean
+  llm_configured?: boolean
+  llm_model?: string | null
+  real_agent_enabled?: boolean
+  real_agent_configured?: boolean
+  real_agent_model?: string | null
+  real_agent_endpoint?: string | null
+  real_agent_max_tokens?: number
   write_token_configured: boolean
   private_reads_require_auth: boolean
   rate_limit_scope: string
   public_data_scope: string
+  xiaoan_enabled?: boolean
+  xiaoan_llm_enabled?: boolean
+  xiaoan_retrieval_mode?: string
+  external_https_targets_enabled?: boolean
+  demo_target_enabled?: boolean
 }
 
 /** XiaoAn assistant contracts */
@@ -296,7 +516,7 @@ export interface AssistantAnswer {
   sources: AssistantSource[]
   limitations: string[]
   suggested_questions: string[]
-  mode: 'local_grounded' | 'llm_grounded' | 'mock_grounded'
+  mode: 'local_grounded' | 'llm_grounded' | 'llm_general' | 'mock_grounded'
   model_used?: string | null
   confidence: number
 }

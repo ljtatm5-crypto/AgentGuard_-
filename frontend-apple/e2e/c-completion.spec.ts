@@ -8,13 +8,15 @@ import { expect, test } from '@playwright/test'
  */
 
 test.describe('404 与路由兜底', () => {
-  test('未知路径展示 404 并可直接返回工作台', async ({ page }) => {
+  test('未知路径展示 404 并可直接返回总览', async ({ page }) => {
     const resp = await page.goto('/this-route-does-not-exist')
     expect(resp?.status()).toBeLessThan(400)
 
     const panel = page.getByTestId('notfound-page')
     await expect(panel).toBeVisible()
     await expect(page.locator('h1')).toContainText('没有找到这个页面')
+    await expect(page.locator('.breadcrumb span')).toHaveText('页面未找到')
+    await expect(page).toHaveTitle(/^页面未找到 · AgentGuard/)
     await expect(panel).toContainText('/this-route-does-not-exist')
 
     await page.getByTestId('notfound-home').click()

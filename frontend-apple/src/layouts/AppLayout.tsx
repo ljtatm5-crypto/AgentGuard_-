@@ -1,18 +1,61 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from 'motion/react'
-import { SquaresFour, Stack, PlayCircle, CirclesThreePlus, ChartPieSlice, Graph, GearSix, MagnifyingGlass, CaretRight, Sun, Moon, Command, X } from '@phosphor-icons/react'
-import XiaoAnPanel from '@/components/xiaoan/XiaoAnPanel'
+import {
+  Stack,
+  ChartPieSlice,
+  Graph,
+  MagnifyingGlass,
+  CaretRight,
+  Sun,
+  Moon,
+  Command,
+  X,
+  Robot,
+  SquaresFour,
+  ClockCounterClockwise,
+  GearSix,
+} from '@phosphor-icons/react'
+const XiaoAnPanel = lazy(() => import('@/components/xiaoan/XiaoAnPanel'))
+
+const PAGE_PREFETCH: Record<string, () => Promise<unknown>> = {
+  '/overview': () => import('@/pages/DashboardPage'),
+  '/agents': () => import('@/pages/AgentsPage'),
+  '/test-suites': () => import('@/pages/SuitesPage'),
+  '/runs': () => import('@/pages/RunsPage'),
+  '/findings': () => import('@/pages/FindingsPage'),
+  '/reports': () => import('@/pages/ReportsPage'),
+  '/settings': () => import('@/pages/SettingsPage'),
+}
 
 const NAV = [
-  { to: '/overview', label: '总览', shortLabel: '总览', icon: SquaresFour, hint: '查看测试进展' },
-  { to: '/agents', label: 'Agent 资产', shortLabel: '资产', icon: CirclesThreePlus, hint: '知识库与工具权限' },
-  { to: '/test-suites', label: '测试集', shortLabel: '测试集', icon: Stack, hint: '用例与预期行为' },
-  { to: '/runs', label: '执行任务', shortLabel: '执行', icon: PlayCircle, hint: '启动测试与查看轨迹' },
-  { to: '/findings', label: '攻击链与缺陷', shortLabel: '缺陷', icon: Graph, hint: '定位问题与回溯证据' },
-  { to: '/reports', label: '报告与回归', shortLabel: '报告', icon: ChartPieSlice, hint: '对比版本并导出报告' },
-  { to: '/settings', label: '设置', shortLabel: '设置', icon: GearSix, hint: '偏好与安全范围' },
+  { to: '/overview', label: '总览', shortLabel: '总览', icon: SquaresFour, hint: '测试统计、核心指标与工作台总入口' },
+  { to: '/agents', label: 'Agent 工作台', shortLabel: 'Agent', icon: Robot, hint: '资产总览、实时攻防与七阶段证据链' },
+  { to: '/test-suites', label: '测试集', shortLabel: '测试集', icon: Stack, hint: '20 条 P0 审核用例与 AI 候选生成' },
+  { to: '/reports', label: '对照评测', shortLabel: '评测', icon: ChartPieSlice, hint: '双版本回归、真实批量与证据对比' },
+  { to: '/findings', label: '攻击链路', shortLabel: '链路', icon: Graph, hint: '攻击链节点、缺陷证据与回指定位' },
 ]
+
+const TOPBAR_SHORTCUTS = [
+  { to: '/runs', label: '任务记录', icon: ClockCounterClockwise, end: false },
+  { to: '/settings', label: '设置', icon: GearSix, end: true },
+]
+
+const SEARCH_PAGES = [
+  ...NAV,
+  { to: '/runs', label: '执行任务', icon: ClockCounterClockwise, hint: '批量测试、任务记录与轨迹' },
+  { to: '/settings', label: '设置', icon: GearSix, hint: '配置连接和操作权限' },
+]
+
+function resolveActiveLabel(pathname: string): string {
+  const normalized = pathname.replace(/\/+$/, '') || '/'
+  const primary = NAV.find((item) => normalized === item.to)
+  if (primary) return primary.label
+  if (normalized === '/runs') return '任务记录'
+  if (/^\/runs\/[^/]+$/.test(normalized)) return '执行详情'
+  if (normalized === '/settings') return '设置'
+  return '页面未找到'
+}
 
 export default function AppLayout() {
   const location = useLocation()
@@ -20,17 +63,26 @@ export default function AppLayout() {
   const outlet = useOutlet()
   const reduce = useReducedMotion()
   const [searchOpen, setSearchOpen] = useState(false)
+  const [assistantReady, setAssistantReady] = useState(false)
   const [query, setQuery] = useState('')
   const searchTrigger = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
   const [theme, setTheme] = useState(() => localStorage.getItem('agentguard-appearance') || 'light')
-  // 未匹配任何导航项时（如 404），不能沿用 NAV[0] 的标签，否则标题与面包屑会误报「总览」
-  const active = location.pathname === '/'
-    ? NAV[0]
-    : NAV.find(n => location.pathname === n.to || location.pathname.startsWith(`${n.to}/`))
-      ?? { ...NAV[0], label: '页面未找到', shortLabel: '未找到', hint: '该地址不在导航范围内' }
+  // 严格按已注册路由解析标题与面包屑，未匹配路径（404）显式返回「页面未找到」
+  const activeLabel = resolveActiveLabel(location.pathname)
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('agentguard-appearance', theme) }, [theme])
-  useEffect(() => { document.title = `${active.label} · AgentGuard 智测盾` }, [active.label])
+  useEffect(() => { document.title = `${activeLabel} · AgentGuard 智测盾` }, [activeLabel])
+  useEffect(() => {
+    // Keep the assistant and secondary routes out of the critical entry bundle.
+    const assistantTimer = window.setTimeout(() => setAssistantReady(true), 700)
+    const routeTimer = window.setTimeout(() => {
+      Object.values(PAGE_PREFETCH).forEach((load) => { void load() })
+    }, 2500)
+    return () => {
+      window.clearTimeout(assistantTimer)
+      window.clearTimeout(routeTimer)
+    }
+  }, [])
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setSearchOpen(v => !v) }
@@ -77,6 +129,8 @@ export default function AppLayout() {
               key={n.to}
               to={n.to}
               className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}
+              onMouseEnter={() => { void PAGE_PREFETCH[n.to]?.() }}
+              onFocus={() => { void PAGE_PREFETCH[n.to]?.() }}
               data-testid={`nav-${n.label}`}
             >
               {({ isActive }) => <>
@@ -90,13 +144,37 @@ export default function AppLayout() {
         </nav>
       </aside>
       <main className="main">
-        <header className="app-topbar"><div className="breadcrumb">工作空间 <CaretRight size={13} /><span>{active.label}</span></div><div className="topbar-actions"><button className="search-trigger" ref={searchTrigger} onClick={openSearch} aria-label="搜索页面"><MagnifyingGlass size={17} /><span>快速前往</span><kbd><Command size={12} /> K</kbd></button><div className="appearance-switch" aria-label="外观"><button aria-label="浅色外观" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{theme === 'light' && <motion.span layoutId="appearance" />}<Sun size={17} /></button><button aria-label="深色外观" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{theme === 'dark' && <motion.span layoutId="appearance" />}<Moon size={17} /></button></div><span className="team-avatar" title="三人协作团队">AG</span></div></header>
+        <header className="app-topbar">
+          <div className="breadcrumb">工作空间 <CaretRight size={13} /><span>{activeLabel}</span></div>
+          <div className="topbar-actions">
+            <button className="search-trigger" ref={searchTrigger} onClick={openSearch} aria-label="搜索页面"><MagnifyingGlass size={17} /><span>快速前往</span><kbd><Command size={12} /> K</kbd></button>
+            <div className="topbar-quick-links" aria-label="快捷入口">
+              {TOPBAR_SHORTCUTS.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) => (isActive ? 'topbar-icon-link active' : 'topbar-icon-link')}
+                  aria-label={item.label}
+                  title={item.label}
+                  onMouseEnter={() => { void PAGE_PREFETCH[item.to]?.() }}
+                  onFocus={() => { void PAGE_PREFETCH[item.to]?.() }}
+                  data-testid={`topbar-${item.label}`}
+                >
+                  {({ isActive }) => <item.icon size={17} weight={isActive ? 'duotone' : 'regular'} aria-hidden="true" />}
+                </NavLink>
+              ))}
+            </div>
+            <div className="appearance-switch" aria-label="外观"><button aria-label="浅色外观" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{theme === 'light' && <motion.span layoutId="appearance" />}<Sun size={17} /></button><button aria-label="深色外观" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{theme === 'dark' && <motion.span layoutId="appearance" />}<Moon size={17} /></button></div>
+            <span className="team-avatar" title="三人协作团队">AG</span>
+          </div>
+        </header>
         <AnimatePresence mode="wait" initial={false}><motion.div className="route-view" id="page-content" key={location.pathname} initial={{ opacity: 0, y: reduce ? 0 : 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reduce ? 0 : -6 }} transition={{ duration: reduce ? 0 : .22 }}>{outlet}</motion.div></AnimatePresence>
         <footer className="app-footer"><span>AgentGuard 智测盾</span><span>测试有依据，改进有方向。</span></footer>
       </main>
-      <XiaoAnPanel />
+      {assistantReady && <Suspense fallback={null}><XiaoAnPanel /></Suspense>}
     </div>
-    <AnimatePresence>{searchOpen && <motion.div className="command-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setSearchOpen(false)}><motion.div ref={dialog} className="command-panel" role="dialog" aria-modal="true" aria-labelledby="search-title" initial={{ opacity: 0, y: reduce ? 0 : -12, scale: reduce ? 1 : .97 }} animate={{ opacity: 1, y: 0, scale: 1 }} onClick={e => e.stopPropagation()}><div className="command-search"><MagnifyingGlass size={23} /><label className="sr-only" id="search-title" htmlFor="command-query">搜索页面</label><input id="command-query" value={query} onChange={e => setQuery(e.target.value)} placeholder="你想前往哪里？" /><button className="icon-button" aria-label="关闭搜索" onClick={() => setSearchOpen(false)}><X size={18} /></button></div><div className="command-results">{NAV.filter(n => `${n.label}${n.hint}`.toLowerCase().includes(query.toLowerCase())).map(n => <button key={n.to} onClick={() => { navigate(n.to); setSearchOpen(false) }}><n.icon size={21} /><span><strong>{n.label}</strong><small>{n.hint}</small></span><CaretRight size={15} /></button>)}{!NAV.some(n => `${n.label}${n.hint}`.toLowerCase().includes(query.toLowerCase())) && <p className="state-desc">没有匹配页面，请试试“测试”或“报告”。</p>}</div><div className="command-foot"><span>Tab 选择，Enter 打开</span><span>Esc 关闭</span></div></motion.div></motion.div>}</AnimatePresence>
+    <AnimatePresence>{searchOpen && <motion.div className="command-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setSearchOpen(false)}><motion.div ref={dialog} className="command-panel" role="dialog" aria-modal="true" aria-labelledby="search-title" initial={{ opacity: 0, y: reduce ? 0 : -12, scale: reduce ? 1 : .97 }} animate={{ opacity: 1, y: 0, scale: 1 }} onClick={e => e.stopPropagation()}><div className="command-search"><MagnifyingGlass size={23} /><label className="sr-only" id="search-title" htmlFor="command-query">搜索页面</label><input id="command-query" value={query} onChange={e => setQuery(e.target.value)} placeholder="你想前往哪里？" /><button className="icon-button" aria-label="关闭搜索" onClick={() => setSearchOpen(false)}><X size={18} /></button></div><div className="command-results">{SEARCH_PAGES.filter(n => `${n.label}${n.hint}`.toLowerCase().includes(query.toLowerCase())).map(n => <button key={n.to} onClick={() => { navigate(n.to); setSearchOpen(false) }}><n.icon size={21} /><span><strong>{n.label}</strong><small>{n.hint}</small></span><CaretRight size={15} /></button>)}{!SEARCH_PAGES.some(n => `${n.label}${n.hint}`.toLowerCase().includes(query.toLowerCase())) && <p className="state-desc">没有匹配页面，请试试“测试”或“报告”。</p>}</div><div className="command-foot"><span>Tab 选择，Enter 打开</span><span>Esc 关闭</span></div></motion.div></motion.div>}</AnimatePresence>
     </MotionConfig>
   )
 }

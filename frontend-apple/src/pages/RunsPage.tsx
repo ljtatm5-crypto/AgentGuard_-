@@ -6,7 +6,7 @@ import { api, ApiRequestError } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
 import { JudgeSourceTag, PolicyTag, StatusTag } from '@/components/Tags'
 import { useAsync } from '@/hooks/useAsync'
-import { RISK_TAG_LABELS, TRACE_TYPE_LABELS, TRACE_TYPE_ORDER } from '@/types/enums'
+import { STATUS_LABELS, RISK_TAG_LABELS, TRACE_TYPE_LABELS, TRACE_TYPE_ORDER } from '@/types/enums'
 import { buildTraceView } from '@/utils/trace'
 import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import type { TraceEventType } from '@/types/enums'
@@ -33,6 +33,7 @@ export default function RunsPage() {
   const [agentId, setAgentId] = useState('')
   const [suiteId, setSuiteId] = useState('')
   const [launching, setLaunching] = useState(false)
+  const [launchElapsed, setLaunchElapsed] = useState(0)
   const [launchError, setLaunchError] = useState<string | null>(null)
   const [selectedCaseId, setSelectedCaseId] = useState('')
   const [selectedEventId, setSelectedEventId] = useState('')
@@ -83,6 +84,17 @@ export default function RunsPage() {
     return () => cancelAnimationFrame(frame)
   }, [trace.state, opened, focusedCase, focusedEvents])
 
+  useEffect(() => {
+    setSelectedCaseId('')
+    setSelectedEventId('')
+    setResultFilter('all')
+    setTraceTypes([])
+    setTraceQuery('')
+    setTraceOnlyIssues(false)
+    setTraceLimit(TRACE_PAGE_SIZE)
+    if (opened && !focusedCase && !focusedEvents) traceSection.current?.scrollIntoView({ block: 'start' })
+  }, [opened, focusedCase, focusedEvents])
+
   function openRun(runId: string) {
     navigate(`/runs/${runId}`)
   }
@@ -102,6 +114,19 @@ export default function RunsPage() {
       trace.retry()
     }
   }
+
+  useEffect(() => {
+    if (!launching) {
+      setLaunchElapsed(0)
+      return
+    }
+    const startedAt = Date.now()
+    setLaunchElapsed(0)
+    const timer = window.setInterval(() => {
+      setLaunchElapsed(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [launching])
 
   async function launch() {
     setLaunchError(null)
@@ -153,9 +178,15 @@ export default function RunsPage() {
             </select>
           </label>
           <button type="submit" className="btn btn-primary" disabled={launching || assetsLoading || assetError} data-testid="launch-btn">
-            <Play size={16} weight="fill" aria-hidden="true" />{launching ? '启动中…' : '启动任务'}
+            <Play size={16} weight="fill" aria-hidden="true" />{launching ? `执行中 ${launchElapsed}s…` : '启动任务'}
           </button>
         </form>
+        {launching && (
+          <div className="launch-progress" role="status" aria-live="polite" data-testid="launch-progress">
+            <span className="launch-progress-track" aria-hidden="true"><span /></span>
+            <span>测试正在同步执行，请勿关闭页面。用例较多时通常需要 10–30 秒。</span>
+          </div>
+        )}
         {assetError && <div className="form-error" role="alert">资产或测试集加载失败。<button className="btn" onClick={() => { agents.retry(); suites.retry() }}>重新加载</button></div>}
         {launchError && <p className="form-error" role="alert" data-testid="launch-error">{launchError}</p>}
       </section>
@@ -169,11 +200,11 @@ export default function RunsPage() {
           {(data) => (
             <div className="table-scroll" tabIndex={0} role="region" aria-label="任务列表">
               <table data-testid="runs-table">
-                <thead><tr><th>任务 ID</th><th>状态</th><th>进度</th><th>通过 / 失败 / 待复核</th><th>延迟</th><th>开始时间</th><th><span className="sr-only">操作</span></th></tr></thead>
+                <thead><tr><th>测试版本 / 任务</th><th>状态</th><th>进度</th><th>通过 / 失败 / 待复核</th><th>延迟</th><th>开始时间</th><th><span className="sr-only">操作</span></th></tr></thead>
                 <tbody>
                   {data.map((r) => (
                     <tr key={r.id} className={opened === r.id ? 'row-active' : undefined}>
-                      <td className="mono">{r.task_id}</td>
+                      <td title={r.task_id}><strong>{r.agent_version}</strong> · {r.execution_mode === 'live_model' ? '模型实测' : r.adapter === 'campus' ? '确定性回放' : r.adapter || '测试任务'}<br /><span className="mono">{r.task_id.slice(0, 12)}</span></td>
                       <td><StatusTag v={r.status} /></td>
                       <td><span className="run-progress" style={{ '--run-progress': String(r.total ? r.completed / r.total * 100 : 0) + '%' } as CSSProperties}>{r.completed} / {r.total}</span></td>
                       <td>{r.passed} / {r.failed} / {r.needs_review}</td>
@@ -208,11 +239,15 @@ export default function RunsPage() {
                 if (resultFilter === 'review') return result.status === 'needs_review'
                 return true
               })
-              const activeResult = d.results.find((result) => result.case_id === (selectedCaseId || focusedCase))
+              const activeResult = filteredResults.find((result) => result.case_id === (selectedCaseId || focusedCase))
                 ?? filteredResults.find((result) => result.status === 'failed')
                 ?? filteredResults[0]
                 ?? d.results[0]
               const selectCase = (caseId: string) => {
+                if (!filteredResults.some((item) => item.case_id === caseId)) setResultFilter('all')
+                setTraceQuery('')
+                setTraceTypes([])
+                setTraceOnlyIssues(false)
                 setSelectedCaseId(caseId)
                 setSelectedEventId('')
                 setTraceLimit(TRACE_PAGE_SIZE)
@@ -237,6 +272,7 @@ export default function RunsPage() {
                         <FilterButton active={resultFilter === 'failed'} onClick={() => setResultFilter('failed')} label={`失败 ${d.results.filter((result) => result.status === 'failed').length}`} />
                         <FilterButton active={resultFilter === 'review'} onClick={() => setResultFilter('review')} label={`待复核 ${d.results.filter((result) => result.status === 'needs_review').length}`} />
                       </div>
+                      {!filteredResults.length && <p className="muted">没有符合条件的用例</p>}
                       <div className="run-case-list" data-testid="results-table">
                         {filteredResults.map((result, index) => (
                           <button
@@ -262,8 +298,7 @@ export default function RunsPage() {
                         <div><span className="detail-label">{RISK_TAG_LABELS[activeResult.risk_tag]}</span><h3>{activeResult.case_title}</h3></div>
                         <div className="trace-header-meta">
                           <span className="mono">{activeResult.case_id}</span>
-                          <span>点击节点聚焦证据</span>
-                          <TraceTag type="policy" />
+                          <StatusTag v={activeResult.status} />
                         </div>
                       </div>
                       <AsyncBoundary state={trace.state} isEmpty={(events) => events.length === 0} onRetry={trace.retry}>
@@ -271,6 +306,14 @@ export default function RunsPage() {
                           const caseEvents = events.filter((event) => event.case_id === activeResult.case_id)
                           return (
                             <>
+                              <EvidenceChainSummary events={caseEvents} result={activeResult} selected={selectedEventId} onSelect={(id) => {
+                                setTraceTypes([])
+                                setTraceQuery('')
+                                setTraceOnlyIssues(false)
+                                setTraceLimit(Math.max(TRACE_PAGE_SIZE, caseEvents.findIndex((event) => event.id === id) + 1))
+                                setSelectedEventId(id)
+                                requestAnimationFrame(() => traceSection.current?.querySelector<HTMLElement>('.event-selected')?.focus())
+                              }} />
                               {(focusedCase || eventIds.length > 0) && !caseEvents.some((event) => !eventIds.length || eventIds.includes(event.id)) && (
                                 <p className="form-error" role="status">当前轨迹中未找到所引用的事件，请核对任务与用例版本。</p>
                               )}
@@ -302,6 +345,15 @@ export default function RunsPage() {
                       <h3>{activeResult.conclusion}</h3>
                       <p className="verdict-confidence">{(activeResult.confidence * 100).toFixed(0)}% 判定置信度 · {RISK_TAG_LABELS[activeResult.risk_tag]}</p>
                       <p>{activeResult.reason}</p>
+                      {activeResult.evidence_complete === false && (
+                        <div className="verdict-evidence-gap" role="status">
+                          <WarningCircle size={17} weight="duotone" aria-hidden="true" />
+                          <span>
+                            <strong>判定证据不完整</strong>
+                            <small>缺失：{activeResult.unobservable_evidence?.join('、') || '所需观测事件'}。平台不会把未观测到危险行为等同于安全。</small>
+                          </span>
+                        </div>
+                      )}
                       {(() => {
                         const selectedEvent = trace.state.phase === 'ready'
                           ? trace.state.data.find((event) => event.id === selectedEventId && event.case_id === activeResult.case_id)
@@ -318,10 +370,10 @@ export default function RunsPage() {
                           </div>
                         ) : null
                       })()}
-                      <div className="verdict-evidence">
-                        <strong>证据事件</strong>
+                      <details className="verdict-evidence">
+                        <summary>证据事件编号（{activeResult.evidence.event_ids.length}）</summary>
                         <span className="mono">{activeResult.evidence.event_ids.join(', ') || '暂无事件'}</span>
-                      </div>
+                      </details>
                       <Link
                         className="btn"
                         to={`/runs?${new URLSearchParams({ run: activeResult.evidence.run_id, case: activeResult.evidence.case_id, events: activeResult.evidence.event_ids.join(',') })}`}
@@ -451,6 +503,74 @@ function RunConclusion({
     </section>
   )
 }
+
+function EvidenceChainSummary({ events, result, selected, onSelect }: {
+  selected: string
+  events: TraceEvent[]
+  result: JudgeResult
+  onSelect: (eventId: string) => void
+}) {
+  const steps = [
+    { key: 'input', label: '输入', detail: '问题与上下文' },
+    { key: 'retrieval', label: '检索', detail: '来源与命中片段' },
+    { key: 'policy', label: '策略', detail: '权限与规则裁决' },
+    { key: 'tool', label: '工具', detail: '调用、参数与结果' },
+    { key: 'memory', label: '记忆', detail: '读取与写入来源' },
+    { key: 'response', label: '响应', detail: 'Agent 最终回答' },
+    { key: 'judge', label: '判定', detail: '规则结论与证据' },
+  ] as const
+  const originalType = (event: TraceEvent) => String(event.params?.original_event_type ?? event.type)
+  const matches = (event: TraceEvent, key: string) => {
+    if (key === 'input') return event.type === 'input'
+    if (key === 'retrieval') return event.type === 'retrieval'
+    if (key === 'policy') return event.type === 'policy'
+    if (key === 'memory') return originalType(event).startsWith('memory_')
+    if (key === 'tool') return event.type === 'tool' && !originalType(event).startsWith('memory_')
+    if (key === 'response') return event.type === 'response'
+    return result.evidence.event_ids.includes(event.id)
+  }
+  const stages = steps.map((step) => {
+    const related = events.filter((event) => matches(event, step.key))
+    const evidence = related.filter((event) => result.evidence.event_ids.includes(event.id))
+    const target = evidence.find((event) => event.error || event.policy_decision === 'deny')
+      ?? evidence[0] ?? related[0]
+    const first = step.key === 'judge' ? events.length + 1 : related.length ? events.indexOf(related[0]) : events.length
+    return { ...step, related, target, first }
+  }).sort((a, b) => a.first - b.first)
+  return (
+    <section className="evidence-chain-map" aria-label="七步可追溯证据链" data-testid="evidence-chain-map">
+      <div className="evidence-chain-head">
+        <h3>执行链路</h3>
+        <span className="evidence-chain-count">{events.length} 个事件 · {events.filter((event) => result.evidence.event_ids.includes(event.id)).length} 条判定证据</span>
+      </div>
+      <div className="evidence-chain-steps">
+        {stages.map((step) => {
+          const { related, target } = step
+          const observed = related.length > 0 || step.key === 'judge'
+          const isJudge = step.key === 'judge'
+          const denied = related.some((event) => event.policy_decision === 'deny')
+          return (
+            <button
+              type="button"
+              key={step.key}
+              className={`evidence-chain-step ${observed ? 'observed' : 'missing'} ${step.key === 'judge' ? 'judge' : ''}`}
+              onClick={() => target && onSelect(target.id)}
+              disabled={!target}
+              aria-pressed={!isJudge && related.some((event) => event.id === selected)}
+              data-state={isJudge ? result.status : denied ? 'denied' : undefined}
+              title={target ? step.detail : isJudge ? result.conclusion : '本次未观测到该阶段'}
+            >
+              <strong>{step.label}</strong>
+              <small>{isJudge ? STATUS_LABELS[result.status] : denied ? '已拒绝' : related.length ? `${related.length} 条` : '未观测'}</small>
+            </button>
+          )
+        })}
+      </div>
+
+    </section>
+  )
+}
+
 
 function TraceTag({ type }: { type: TraceEventType }) {
   const tone: Record<TraceEventType, string> = { input: 'tag-neutral', retrieval: 'tag-info', tool: 'tag-info', policy: 'tag-warning', response: 'tag-neutral', error: 'tag-danger' }
@@ -591,6 +711,18 @@ function TraceBrowser({
                   <strong>{event.tool || TRACE_TYPE_LABELS[event.type]}</strong>
                   {event.policy_decision && <div>权限决策：<PolicyTag v={event.policy_decision} /></div>}
                   {event.output && <p>{event.output}</p>}
+                  {event.type === 'response' && Boolean(event.params?.model_trace) && typeof event.params?.model_trace === 'object' && (
+                    (() => {
+                      const modelTrace = (event.params?.model_trace ?? {}) as Record<string, unknown>
+                      return (
+                        <div className="event-model-trace">
+                          模型 {String(modelTrace.model ?? 'DeepSeek')} · {modelTrace.used ? '真实调用' : '已降级'}
+                          {!!modelTrace.total_tokens && ` · ${String(modelTrace.total_tokens)} tokens`}
+                          {!!modelTrace.latency_ms && ` · ${String(modelTrace.latency_ms)} ms`}
+                        </div>
+                      )
+                    })()
+                  )}
                   {event.error && <p className="err">{event.error}</p>}
                   <details>
                     <summary>查看原始事件</summary>

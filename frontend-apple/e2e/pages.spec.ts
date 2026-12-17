@@ -22,11 +22,11 @@ test('GitHub Pages 子路径、深层路由与 Mock API 可用', async ({ page }
   })
 
   await page.goto(`${previewBase}/overview`, { waitUntil: 'networkidle' })
-  await expect(page.locator('h1'), runtimeErrors.join('\n')).toHaveText('总览')
+  await expect(page.locator('h1'), runtimeErrors.join('\n')).toHaveText('安全测试工作台')
   await expect(page.getByTestId('runs-table')).toBeVisible()
 
   await page.goto(`${previewBase}/agents`, { waitUntil: 'networkidle' })
-  await expect(page.locator('h1')).toHaveText('Agent 资产')
+  await expect(page.locator('h1')).toHaveText('Agent 工作台')
   await expect(page.getByTestId('agent-card').first()).toBeVisible()
 
   const worker = await page.evaluate(async () => {
