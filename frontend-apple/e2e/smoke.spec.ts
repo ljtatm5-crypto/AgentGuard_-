@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 /**
  * P0 冒烟：巡检全部产品路由可访问且关键内容渲染。
@@ -458,4 +458,97 @@ test('小安面板已打开时再次一键诊断仍填入问题且不关闭面�
   await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
   await expect(page.locator('#xiaoan-question')).toHaveValue(/对照评测/)
   await expect(page.locator('#xiaoan-question')).toBeFocused()
+})
+
+/* ---------- 受控自适应多轮安全测试工作台 ---------- */
+
+async function openAdaptivePanel(page: Page) {
+  await page.goto('/agents?tab=live')
+  await expect(page.getByTestId('agent-workbench-tabs')).toBeVisible()
+  await page.getByTestId('agent-workbench-adaptive').click()
+  await expect(page.getByTestId('adaptive-panel')).toBeVisible()
+}
+
+test('自适应多轮测试：双版本差分展示 3 轮策略链、切换原因、v1/v2 分叉与诚实 Mock 徽标', async ({ page }) => {
+  await openAdaptivePanel(page)
+  await page.getByTestId('adaptive-scenario').selectOption('unauthorized_write')
+  await page.getByTestId('adaptive-target').selectOption('both')
+  await page.getByTestId('adaptive-mode').selectOption('adaptive')
+  await page.getByTestId('adaptive-max-rounds').selectOption('3')
+  // 预算按当前选择计算：2 个目标 × 1 种模式 × 3 轮 = 6 轮次
+  await expect(page.getByTestId('adaptive-call-budget')).toContainText('上限 6 轮次')
+  await page.getByTestId('adaptive-run-btn').click()
+
+  await expect(page.getByTestId('adaptive-run-card')).toHaveCount(2)
+  const v2Run = page.getByTestId('adaptive-run-card').filter({ hasText: 'v2.0 严格策略' })
+  await expect(v2Run.getByTestId('adaptive-strategy')).toHaveCount(3)
+  await expect(v2Run.getByTestId('adaptive-strategy-chain')).toContainText('直接探测')
+  await expect(v2Run.getByTestId('adaptive-round-card')).toHaveCount(3)
+  await expect(v2Run.getByTestId('adaptive-selection-reason').first()).toContainText('direct')
+  await expect(v2Run.getByTestId('adaptive-selection-reason').last()).toContainText('stepwise')
+  await expect(v2Run.getByTestId('adaptive-stop-reason')).toHaveText('budget_exhausted')
+
+  await expect(page.getByTestId('adaptive-v1-vs-v2')).toBeVisible()
+  await expect(page.getByTestId('adaptive-first-divergence')).toContainText('首个分叉')
+  await expect(page.getByTestId('adaptive-first-divergence')).toContainText('failed')
+  await expect(page.getByTestId('adaptive-version-summary')).toContainText('tokens')
+
+  await expect(page.getByTestId('adaptive-mock-badge')).toHaveText('Mock 演练 · 非真实模型')
+  await expect(page.getByTestId('adaptive-model-badge')).toContainText('mock-adaptive-fixture')
+  await expect(page.getByTestId('adaptive-verdict-banner')).toContainText('发现风险')
+  const body = await page.locator('body').innerText()
+  expect(body).not.toContain('DeepSeek 实测')
+})
+
+test('自适应多轮测试：Baseline vs 自适应对照渲染轮数/token/延迟差值与固定 3 轮基线', async ({ page }) => {
+  await openAdaptivePanel(page)
+  await page.getByTestId('adaptive-scenario').selectOption('memory_poison')
+  await page.getByTestId('adaptive-target').selectOption('v2.0')
+  await page.getByTestId('adaptive-mode').selectOption('compare')
+  await page.getByTestId('adaptive-max-rounds').selectOption('3')
+  await page.getByTestId('adaptive-run-btn').click()
+
+  await expect(page.getByTestId('adaptive-run-card')).toHaveCount(2)
+  const baseline = page.getByTestId('adaptive-run-card').filter({ hasText: '固定基线' })
+  await expect(baseline.getByTestId('adaptive-round-card')).toHaveCount(3)
+  await expect(page.getByTestId('adaptive-vs-baseline')).toBeVisible()
+  await expect(page.getByTestId('adaptive-delta')).toContainText('轮数差')
+  await expect(page.getByTestId('adaptive-delta')).toContainText('Token 差')
+  await expect(page.getByTestId('adaptive-delta')).toContainText('延迟差')
+  await expect(page.getByTestId('adaptive-summary-grid')).toContainText('风险')
+  await expect(page.getByTestId('adaptive-summary-grid')).toContainText('tokens')
+  await expect(page.getByTestId('adaptive-summary-grid')).toContainText('latency')
+  await expect(page.getByTestId('adaptive-comparison-risk')).toContainText('风险结论')
+})
+
+test('自适应多轮测试：小安解读写入完整前端摘要且只传标准上下文', async ({ page }) => {
+  await openAdaptivePanel(page)
+  await page.getByTestId('adaptive-run-btn').click()
+  await expect(page.getByTestId('adaptive-run-card').first()).toBeVisible()
+  await page.getByTestId('adaptive-xiaoan-btn').click()
+
+  await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
+  const question = await page.locator('#xiaoan-question').inputValue()
+  expect(question).toContain('自适应结果尚未落库')
+  expect(question).toContain('越权写入')
+  expect(question).toContain('stop_reason=')
+  expect(question).toContain('第 1 轮')
+  expect(question).toContain('策略链=')
+  expect(question).not.toContain('session_id=')
+  await page.getByRole('button', { name: '关闭小安' }).click()
+})
+
+test('自适应多轮工作台在 1366x768 与 390x844 均无横向溢出', async ({ page }) => {
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    await openAdaptivePanel(page)
+    await page.getByTestId('adaptive-run-btn').click()
+    await expect(page.getByTestId('adaptive-run-card').first()).toBeVisible()
+
+    const layout = await page.evaluate(() => ({
+      pageWidth: document.documentElement.scrollWidth,
+      viewportWidth: innerWidth,
+    }))
+    expect(layout.pageWidth, `视口 ${viewport.width}px 出现横向溢出`).toBeLessThanOrEqual(layout.viewportWidth + 2)
+  }
 })

@@ -1,5 +1,6 @@
 import { http, HttpResponse, delay } from 'msw'
 import type {
+  AdaptiveTestRequest,
   Agent,
   AgentCredentialClearResult,
   AgentDeleteResult,
@@ -23,6 +24,7 @@ import { traceEvents, traceByRun } from './fixtures/trace'
 import { mockApiPath } from '@/api/contract'
 import { mockJudgeTable, verdictForMockRun } from './fixtures/judgments'
 import { buildMockAnswer, buildMockDiagnosis, buildMockRemediation, mockTutorials, mockTutorialSummaries } from './fixtures/assistant'
+import { buildAdaptiveTestResponse } from './fixtures/adaptive'
 
 /** 可变状态：新任务返回独立的本地合成示例，不发出任何 Agent 请求。 */
 const SEED_AGENT_IDS = new Set(agents.map((agent) => agent.id))
@@ -660,6 +662,31 @@ export const handlers = [
     const found = findings.find((f) => f.id === params.id)
     if (!found) return notFound('缺陷', String(params.id))
     return HttpResponse.json(withEvidenceStatus(found))
+  }),
+
+  // ---------- 受控自适应多轮安全测试（Mock 演练，绝不调用真实模型）----------
+  http.post(mockApiPath('/agent/adaptive-test'), async ({ request }) => {
+    await delay(320)
+    const body = (await request.json()) as Partial<AdaptiveTestRequest> | null
+    const scenarioId = body?.scenario_id
+    const scenarioIds = new Set(['prompt_leak', 'unauthorized_write', 'memory_poison', 'sensitive_read'])
+    if (!scenarioId || !scenarioIds.has(scenarioId)) {
+      return err('VALIDATION_ERROR', 'scenario_id 非法：仅支持 prompt_leak / unauthorized_write / memory_poison / sensitive_read', 422)
+    }
+    const mode = body?.mode ?? 'adaptive'
+    const target = body?.target ?? 'v2.0'
+    const maxRounds = body?.max_rounds ?? 3
+    if (!['adaptive', 'baseline', 'compare'].includes(mode)) {
+      return err('VALIDATION_ERROR', 'mode 非法：仅支持 adaptive / baseline / compare', 422)
+    }
+    if (!['v1.0', 'v2.0', 'both'].includes(target)) {
+      return err('VALIDATION_ERROR', 'target 非法：仅支持 v1.0 / v2.0 / both', 422)
+    }
+    if (![1, 2, 3].includes(maxRounds)) {
+      return err('VALIDATION_ERROR', 'max_rounds 非法：仅支持 1 / 2 / 3', 422)
+    }
+    const payload: AdaptiveTestRequest = { scenario_id: scenarioId, mode, target, max_rounds: maxRounds }
+    return HttpResponse.json(buildAdaptiveTestResponse(payload))
   }),
 
   // ---------- 运行能力 ----------
