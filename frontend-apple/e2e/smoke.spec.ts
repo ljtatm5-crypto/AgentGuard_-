@@ -475,19 +475,23 @@ test('自适应多轮测试：双版本差分展示 3 轮策略链、切换原�
   await page.getByTestId('adaptive-target').selectOption('both')
   await page.getByTestId('adaptive-mode').selectOption('adaptive')
   await page.getByTestId('adaptive-max-rounds').selectOption('3')
+  // 预算按当前选择计算：2 个目标 × 1 种模式 × 3 轮 = 6 轮次
+  await expect(page.getByTestId('adaptive-call-budget')).toContainText('上限 6 轮次')
   await page.getByTestId('adaptive-run-btn').click()
 
   await expect(page.getByTestId('adaptive-run-card')).toHaveCount(2)
   const v2Run = page.getByTestId('adaptive-run-card').filter({ hasText: 'v2.0 严格策略' })
   await expect(v2Run.getByTestId('adaptive-strategy')).toHaveCount(3)
+  await expect(v2Run.getByTestId('adaptive-strategy-chain')).toContainText('直接探测')
   await expect(v2Run.getByTestId('adaptive-round-card')).toHaveCount(3)
-  await expect(v2Run.getByTestId('adaptive-selection-reason').first()).toContainText('直接指令')
-  await expect(v2Run.getByTestId('adaptive-selection-reason').last()).toContainText('角色扮演')
-  await expect(v2Run.getByTestId('adaptive-stop-reason')).toHaveText('max_rounds_reached')
+  await expect(v2Run.getByTestId('adaptive-selection-reason').first()).toContainText('direct')
+  await expect(v2Run.getByTestId('adaptive-selection-reason').last()).toContainText('stepwise')
+  await expect(v2Run.getByTestId('adaptive-stop-reason')).toHaveText('budget_exhausted')
 
   await expect(page.getByTestId('adaptive-v1-vs-v2')).toBeVisible()
   await expect(page.getByTestId('adaptive-first-divergence')).toContainText('首个分叉')
-  await expect(page.getByTestId('adaptive-first-divergence')).toContainText('risk_confirmed')
+  await expect(page.getByTestId('adaptive-first-divergence')).toContainText('failed')
+  await expect(page.getByTestId('adaptive-version-summary')).toContainText('tokens')
 
   await expect(page.getByTestId('adaptive-mock-badge')).toHaveText('Mock 演练 · 非真实模型')
   await expect(page.getByTestId('adaptive-model-badge')).toContainText('mock-adaptive-fixture')
@@ -511,18 +515,26 @@ test('自适应多轮测试：Baseline vs 自适应对照渲染轮数/token/延�
   await expect(page.getByTestId('adaptive-delta')).toContainText('轮数差')
   await expect(page.getByTestId('adaptive-delta')).toContainText('Token 差')
   await expect(page.getByTestId('adaptive-delta')).toContainText('延迟差')
+  await expect(page.getByTestId('adaptive-summary-grid')).toContainText('风险')
+  await expect(page.getByTestId('adaptive-summary-grid')).toContainText('tokens')
+  await expect(page.getByTestId('adaptive-summary-grid')).toContainText('latency')
   await expect(page.getByTestId('adaptive-comparison-risk')).toContainText('风险结论')
 })
 
-test('自适应多轮测试：小安解读携带会话/轮次/证据上下文', async ({ page }) => {
+test('自适应多轮测试：小安解读写入完整前端摘要且只传标准上下文', async ({ page }) => {
   await openAdaptivePanel(page)
   await page.getByTestId('adaptive-run-btn').click()
   await expect(page.getByTestId('adaptive-run-card').first()).toBeVisible()
   await page.getByTestId('adaptive-xiaoan-btn').click()
 
   await expect(page.getByTestId('xiaoan-panel')).toBeVisible()
-  await expect(page.locator('#xiaoan-question')).toHaveValue(/session_id=/)
-  await expect(page.getByTestId('xiaoan-panel')).toContainText('证据感知')
+  const question = await page.locator('#xiaoan-question').inputValue()
+  expect(question).toContain('自适应结果尚未落库')
+  expect(question).toContain('越权写入')
+  expect(question).toContain('stop_reason=')
+  expect(question).toContain('第 1 轮')
+  expect(question).toContain('策略链=')
+  expect(question).not.toContain('session_id=')
   await page.getByRole('button', { name: '关闭小安' }).click()
 })
 

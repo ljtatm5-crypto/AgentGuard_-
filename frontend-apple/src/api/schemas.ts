@@ -550,10 +550,7 @@ const adaptiveRunMode = z.enum(['adaptive', 'baseline'])
 const adaptiveVersion = z.enum(['v1.0', 'v2.0'])
 const adaptiveVerdict = z.enum(['failed', 'needs_review', 'passed'])
 
-const adaptiveStrategySchema = z.object({
-  strategy_id: z.string(),
-  strategy_label: z.string(),
-})
+const adaptiveStrategyIdSchema = z.string()
 const adaptiveMetricsSchema = z.object({
   tokens: z.number(),
   latency_ms: z.number(),
@@ -634,22 +631,26 @@ const adaptiveRunSchema = z.object({
   stop_reason: z.string(),
   rounds_used: z.number(),
   first_risk_round: z.number().nullable(),
-  strategies: z.array(adaptiveStrategySchema),
+  strategies: z.array(adaptiveStrategyIdSchema),
   metrics: adaptiveMetricsSchema,
   rounds: z.array(adaptiveRoundSchema),
 })
+/** 后端 _run_summary：扁平结构，无 run_id / verdict / metrics。 */
 const adaptiveRunSummarySchema = z.object({
-  run_id: z.string(),
-  mode: adaptiveRunMode,
-  target_version: adaptiveVersion,
-  verdict: adaptiveVerdict,
+  status: adaptiveVerdict,
   risk_detected: z.boolean(),
   rounds_used: z.number(),
-  first_risk_round: z.number().nullable(),
-  stop_reason: z.string(),
-  strategies: z.array(adaptiveStrategySchema),
-  metrics: adaptiveMetricsSchema,
+  tokens: z.number(),
+  latency_ms: z.number(),
 })
+/** 后端 _version_summary：比运行摘要少 latency_ms。 */
+const adaptiveVersionSummarySchema = z.object({
+  status: adaptiveVerdict,
+  risk_detected: z.boolean(),
+  rounds_used: z.number(),
+  tokens: z.number(),
+})
+const adaptiveDivergenceValueSchema = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const adaptiveTestSchema = z.object({
   test_id: z.string(),
   execution_mode: z.enum(['live_model', 'mock']),
@@ -684,11 +685,11 @@ const adaptiveTestSchema = z.object({
         round: z.number(),
         strategy_id: z.string(),
         field: z.string(),
-        v1: z.string(),
-        v2: z.string(),
+        v1: adaptiveDivergenceValueSchema,
+        v2: adaptiveDivergenceValueSchema,
       }).nullable(),
-      v1: adaptiveRunSummarySchema,
-      v2: adaptiveRunSummarySchema,
+      v1: adaptiveVersionSummarySchema,
+      v2: adaptiveVersionSummarySchema,
     })),
   }),
 })

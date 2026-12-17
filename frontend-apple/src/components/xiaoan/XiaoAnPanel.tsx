@@ -81,9 +81,6 @@ function compactContext(page: string, search: string): AssistantContext {
     case_id: params.get('case') || (globalMatchesPage ? global.case_id : undefined),
     finding_id: globalMatchesPage ? global.finding_id : undefined,
     event_ids: params.get('events')?.split(',').filter(Boolean) || (globalMatchesPage ? global.event_ids : []) || [],
-    session_id: globalMatchesPage ? global.session_id : undefined,
-    turn_id: globalMatchesPage ? global.turn_id : undefined,
-    evidence_event_ids: globalMatchesPage ? global.evidence_event_ids ?? [] : [],
   }
 }
 
@@ -226,8 +223,8 @@ export default function XiaoAnPanel() {
 
             <div className="xiaoan-context-bar">
               <ShieldCheck size={16} weight="duotone" aria-hidden="true" />
-              <span>{context.run_id || context.finding_id || (context.evidence_event_ids?.length ?? 0) > 0 ? '已带入当前授权证据上下文' : mode === 'teach' ? '当前为分步教学模式' : onlineModel ? '在线模型 · 工作区数据已接入' : '当前为本地知识问答'}</span>
-              <span className={`xiaoan-mode${onlineModel ? ' is-online' : ''}`}>{context.run_id || context.finding_id || (context.evidence_event_ids?.length ?? 0) > 0 ? '证据感知' : mode === 'teach' ? '步骤引导' : onlineModel ? '在线模型' : '本地知识'}</span>
+              <span>{context.run_id || context.finding_id ? '已带入当前授权证据上下文' : mode === 'teach' ? '当前为分步教学模式' : onlineModel ? '在线模型 · 工作区数据已接入' : '当前为本地知识问答'}</span>
+              <span className={`xiaoan-mode${onlineModel ? ' is-online' : ''}`}>{context.run_id || context.finding_id ? '证据感知' : mode === 'teach' ? '步骤引导' : onlineModel ? '在线模型' : '本地知识'}</span>
             </div>
 
             <div className="xiaoan-mode-switch" role="group" aria-label="小安工作模式">

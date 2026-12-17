@@ -500,10 +500,6 @@ export interface AssistantContext {
   case_id?: string | null
   finding_id?: string | null
   event_ids?: string[]
-  /** 自适应多轮测试选中的会话 / 轮次 / 证据事件（仅作上下文回指，不代表后端已实现专属检索） */
-  session_id?: string | null
-  turn_id?: string | null
-  evidence_event_ids?: string[]
 }
 
 export interface AssistantStep {
@@ -644,10 +640,8 @@ export interface AdaptiveCallBudget {
   total_turns: number
 }
 
-export interface AdaptiveStrategy {
-  strategy_id: string
-  strategy_label: string
-}
+/** 后端实际返回的是策略 ID 字符串数组（direct / roleplay / stepwise / baseline_N）。 */
+export type AdaptiveStrategyId = string
 
 export interface AdaptiveRunMetrics {
   tokens: number
@@ -687,22 +681,26 @@ export interface AdaptiveRun {
   stop_reason: string
   rounds_used: number
   first_risk_round: number | null
-  strategies: AdaptiveStrategy[]
+  strategies: AdaptiveStrategyId[]
   metrics: AdaptiveRunMetrics
   rounds: AdaptiveRound[]
 }
 
+/** 后端 _run_summary：对照区只返回扁平摘要，没有 run_id / verdict / metrics。 */
 export interface AdaptiveRunSummary {
-  run_id: string
-  mode: AdaptiveRunMode
-  target_version: AdaptiveVersion
-  verdict: AdaptiveVerdict
+  status: AdaptiveVerdict
   risk_detected: boolean
   rounds_used: number
-  first_risk_round: number | null
-  stop_reason: string
-  strategies: AdaptiveStrategy[]
-  metrics: AdaptiveRunMetrics
+  tokens: number
+  latency_ms: number
+}
+
+/** 后端 _version_summary：版本差分摘要比运行摘要少 latency_ms。 */
+export interface AdaptiveVersionSummary {
+  status: AdaptiveVerdict
+  risk_detected: boolean
+  rounds_used: number
+  tokens: number
 }
 
 export interface AdaptiveComparisonEntry {
@@ -712,19 +710,22 @@ export interface AdaptiveComparisonEntry {
   delta: { rounds_used: number; tokens: number; latency_ms: number }
 }
 
+/** 后端 _first_divergence 的 v1/v2 直接取自轮次字段，可为字符串/数字/布尔/null。 */
+export type AdaptiveDivergenceValue = string | number | boolean | null
+
 export interface AdaptiveFirstDivergence {
   round: number
   strategy_id: string
   field: string
-  v1: string
-  v2: string
+  v1: AdaptiveDivergenceValue
+  v2: AdaptiveDivergenceValue
 }
 
 export interface AdaptiveVersionComparisonEntry {
   mode: AdaptiveRunMode
   first_divergence: AdaptiveFirstDivergence | null
-  v1: AdaptiveRunSummary
-  v2: AdaptiveRunSummary
+  v1: AdaptiveVersionSummary
+  v2: AdaptiveVersionSummary
 }
 
 export interface AdaptiveComparisons {

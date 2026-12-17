@@ -14102,6 +14102,35 @@
   font-size: var(--font-xs);
 }
 
+.adaptive-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.adaptive-summary-grid > div {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--glass-soft);
+  min-width: 0;
+}
+
+.adaptive-summary-grid b {
+  color: var(--ink-strong);
+  font-size: var(--font-xs);
+}
+
+.adaptive-summary-grid span {
+  color: var(--ink-soft);
+  font-size: var(--font-xs);
+  line-height: var(--line-copy);
+  overflow-wrap: anywhere;
+}
+
 .adaptive-comparison-risk {
   margin: 0;
   color: var(--ink-soft);
