@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     real_agent_enabled: bool = False
     real_agent_max_tokens: int = 700
     semantic_judge_enabled: bool = True
+    # Hybrid external target policy: public OpenAI-compatible targets require
+    # HTTPS plus denylist/SSRF checks, while local loopback targets and the
+    # built-in demo target remain available for self-hosted demos.
+    allow_external_https_targets: bool = True
+    demo_target_enabled: bool = True
+    external_target_max_response_bytes: int = 1_048_576
     # Public reads stay available, while every mutating request is denied by
     # default unless an operator token is supplied. Local test/demo runs can
     # opt into anonymous writes explicitly.

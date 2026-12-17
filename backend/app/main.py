@@ -4,7 +4,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import agents, assistant, authorizations, desktop, findings, metrics, real_agent, runs, suites
+from app.api import agents, assistant, authorizations, demo_target, desktop, findings, metrics, real_agent, runs, suites
 from app.core.config import get_settings
 from app.db.session import SessionLocal, check_db_connection, init_db
 from app.security.access import WriteAccessMiddleware
@@ -83,6 +83,8 @@ def capabilities():
         "real_agent_model": settings.llm_model or None,
         "real_agent_endpoint": settings.llm_chat_url or None,
         "real_agent_max_tokens": settings.real_agent_max_tokens,
+        "external_https_targets_enabled": settings.allow_external_https_targets,
+        "demo_target_enabled": settings.demo_target_enabled,
         "write_token_configured": bool(settings.write_token.strip()),
         "private_reads_require_auth": not settings.allow_anonymous_writes,
         "rate_limit_scope": "per_process",
@@ -100,5 +102,6 @@ app.include_router(runs.router, prefix="/api")
 app.include_router(findings.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(desktop.router, prefix="/api/v2")
+app.include_router(demo_target.router)
 app.include_router(assistant.router, prefix="/api/v2")
 app.include_router(real_agent.router, prefix="/api/v2")

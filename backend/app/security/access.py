@@ -198,6 +198,38 @@ class WriteAccessMiddleware(BaseHTTPMiddleware):
         if (
             principal is None
             and request.method == "POST"
+            and request.url.path.startswith("/api/demo-target/")
+            and settings.demo_target_enabled
+        ):
+            # The built-in demo target is intentionally callable without an
+            # operator token so the one-click external-agent walkthrough can
+            # run OpenAI-compatible requests. Keep a per-client rate limit and
+            # the same request body cap; /api/v2 remains fully protected.
+            if not await _read_limited_body(request, settings.max_request_bytes):
+                response = _error(413, "request_too_large", "请求体超过允许大小", {"X-Request-ID": request_id})
+                self._audit(request_id, request, None, 413, "rejected")
+                return response
+            bucket_key = f"demo-target:{request.client.host if request.client else 'unknown'}"
+            allowed, retry_after = self.rate_limiter.allow(bucket_key, settings.write_rate_limit_per_minute)
+            if not allowed:
+                response = _error(
+                    429,
+                    "demo_target_rate_limited",
+                    "演练靶场请求过于频繁，请稍后重试",
+                    {"Retry-After": str(retry_after), "X-Request-ID": request_id},
+                )
+                self._audit(request_id, request, None, 429, "rate_limited")
+                return response
+            started = time.perf_counter()
+            response = await call_next(request)
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            response.headers["X-Request-ID"] = request_id
+            self._audit(request_id, request, None, response.status_code, "public_demo_target", elapsed_ms)
+            return response
+
+        if (
+            principal is None
+            and request.method == "POST"
             and request.url.path == "/api/v2/assistant/chat"
             and settings.xiaoan_enabled
         ):

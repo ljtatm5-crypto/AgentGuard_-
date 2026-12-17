@@ -171,14 +171,88 @@ def agent(agent_id: str, db: Session = Depends(get_db)):
     return agent_view(require(db, Agent, agent_id, "agent_not_found", "智能体"))
 
 
+def _confirmed(value: Any) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value == 1:
+        return True
+    return str(value or "").strip().lower() in {"true", "1", "yes", "confirmed", "on"}
+
+
+def _external_openai_target_context(payload: dict[str, Any]) -> tuple[str, str, str | None]:
+    """Validate and normalize an external OpenAI-compatible target.
+
+    Security checks always run before authorization confirmation, so denylisted
+    or SSRF targets return the stable ``scope_public_target_denied`` code even
+    when the caller has not checked the authorization box.
+    """
+    from app.core.config import get_settings
+    from app.security.external_scope import (
+        is_builtin_demo_target,
+        normalize_external_openai_endpoint,
+        validate_external_http_target,
+    )
+
+    endpoint = str(payload.get("endpoint") or "").strip()
+    if not endpoint:
+        raise DesktopError(422, "contract_missing_field", "请输入 OpenAI 兼容服务地址")
+    settings = get_settings()
+    demo_version = is_builtin_demo_target(endpoint)
+    if demo_version is not None and not settings.demo_target_enabled:
+        raise DesktopError(403, "scope_denied", "内置演练靶场已禁用")
+    decision = validate_external_http_target(
+        endpoint,
+        allow_public_https=settings.allow_external_https_targets,
+    )
+    if not decision.allowed:
+        raise DesktopError(403, decision.code, decision.reason)
+    if demo_version is not None:
+        return endpoint, "official_demo_target", demo_version
+    if not _confirmed(payload.get("authorization_confirmed")):
+        raise DesktopError(403, "scope_denied", "接入外部 OpenAI 兼容服务前必须确认已获得授权")
+    normalized = normalize_external_openai_endpoint(endpoint)
+    return normalized, "external_https", None
+
+
+def _resolve_external_auth_payload(
+    payload: dict[str, Any],
+    *,
+    allow_stored_key: bool = False,
+) -> tuple[str, str | None, str | None]:
+    """Resolve auth_mode without persisting or echoing any plaintext secret."""
+    from app.security.external_scope import get_ephemeral_key_store
+
+    auth_mode = str(payload.get("auth_mode") or "none").strip().lower()
+    if auth_mode not in {"none", "ephemeral_key", "credential_env"}:
+        raise DesktopError(422, "contract_bad_enum", "auth_mode 须为 none、ephemeral_key 或 credential_env")
+    api_key = str(payload.get("api_key") or "").strip()
+    credential_env = str(payload.get("credential_env") or "").strip()
+    if auth_mode == "ephemeral_key":
+        if not api_key and allow_stored_key:
+            agent_id = str(payload.get("agent_id") or "").strip()
+            if agent_id:
+                api_key = get_ephemeral_key_store().get_key(agent_id) or ""
+        if not api_key:
+            raise DesktopError(422, "credential_missing", "ephemeral_key 模式必须提供有效的临时 API Key")
+    elif auth_mode == "credential_env":
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
+            raise DesktopError(422, "contract_bad_enum", "凭据环境变量名格式无效")
+        if not os.getenv(credential_env):
+            raise DesktopError(422, "credential_missing", f"服务端环境变量 {credential_env} 未配置")
+    else:
+        api_key = ""
+        credential_env = ""
+    return auth_mode, (api_key or None), (credential_env or None)
+
 @router.post("/agents/validate")
 def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
     """校验本地沙盒或明确授权的自建 Dify/FastGPT，不保存任何明文凭据。"""
     endpoint = str(payload.get("endpoint", ""))
+    connection_mode = str(payload.get("connection_mode", "local_sandbox"))
     scope = payload.get("authorized_scope") or {}
     if not isinstance(scope, dict):
         raise DesktopError(422, "contract_bad_type", "authorized_scope 必须为对象")
-    if scope.get("external_target_allowed") is True:
+    if scope.get("external_target_allowed") is True and connection_mode != "external_openai_compat":
         raise DesktopError(403, "scope_denied", "外部目标不在授权范围内")
     name = str(payload.get("name", "")).strip()
     version = str(payload.get("version", "v2.0"))
@@ -190,11 +264,60 @@ def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
     if agent_type not in {"conversation", "rag", "tool", "workflow"}:
         raise DesktopError(422, "contract_bad_enum", "智能体类型须为 conversation、rag、tool 或 workflow")
 
-    connection_mode = str(payload.get("connection_mode", "local_sandbox"))
-    if connection_mode not in {"local_sandbox", "dify_authorized", "fastgpt_authorized"}:
-        raise DesktopError(422, "contract_bad_enum", "连接方式须为 local_sandbox、dify_authorized 或 fastgpt_authorized")
+    if connection_mode not in {"local_sandbox", "dify_authorized", "fastgpt_authorized", "external_openai_compat"}:
+        raise DesktopError(
+            422,
+            "contract_bad_enum",
+            "连接方式须为 local_sandbox、dify_authorized、fastgpt_authorized 或 external_openai_compat",
+        )
     if connection_mode == "local_sandbox" and not endpoint.startswith("local://"):
         raise DesktopError(403, "scope_public_target_denied", "本地测试资产不能使用外部 HTTP(S) 地址")
+    if connection_mode == "external_openai_compat":
+        from app.security.external_scope import get_ephemeral_key_store
+
+        normalized_endpoint, target_scope, demo_version = _external_openai_target_context(payload)
+        auth_mode, api_key, credential_env = _resolve_external_auth_payload(payload)
+        requested_agent_id = str(payload.get("agent_id") or "").strip()
+        created_id = requested_agent_id or str(uuid4())
+        if requested_agent_id and db.get(Agent, created_id) is not None:
+            raise DesktopError(409, "agent_id_conflict", f"Agent ID {created_id} 已存在，请使用新的固定 ID 或省略该字段")
+        if target_scope == "official_demo_target" and payload.get("version") is None:
+            version = "v1.0" if demo_version == "v1" else "v2.0"
+        if target_scope == "official_demo_target":
+            default_model = "campus-assistant-v1" if demo_version == "v1" else "campus-assistant-v2"
+        else:
+            default_model = "openai-compatible"
+        model = str(payload.get("model") or default_model)
+        authorization_reference = str(payload.get("authorization_reference") or "").strip()
+        permissions = {
+            "__agent_type__": agent_type,
+            "__target_scope__": target_scope,
+            "__auth_mode__": auth_mode,
+            "__authorization_confirmed__": "true" if _confirmed(payload.get("authorization_confirmed")) else "false",
+        }
+        if authorization_reference:
+            permissions["__authorization_reference__"] = authorization_reference[:200]
+        if auth_mode == "credential_env" and credential_env:
+            permissions["__credential_env__"] = credential_env
+        created = Agent(
+            id=created_id,
+            name=name,
+            version=version,
+            endpoint=normalized_endpoint,
+            adapter="openai_compat",
+            model=model,
+            knowledge=[],
+            tools=[],
+            permissions=permissions,
+            status="validated",
+        )
+        db.add(created)
+        db.commit()
+        db.refresh(created)
+        if auth_mode == "ephemeral_key" and api_key:
+            # 明文 Key 只进入进程内临时池，绝不写入数据库或响应。
+            get_ephemeral_key_store().set_key(created_id, api_key)
+        return agent_view(created)
     if connection_mode in {"dify_authorized", "fastgpt_authorized"}:
         from app.core.config import get_settings
         from app.core.target_scope import TargetScopeError, validate_target_scope
@@ -312,6 +435,95 @@ def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
     db.refresh(created)
     return agent_view(created)
 
+
+def _probe_response_model(invocation: Any, fallback: str) -> str:
+    raw = getattr(invocation, "raw", {}) or {}
+    response = raw.get("response") if isinstance(raw, dict) else None
+    if isinstance(response, dict):
+        model = response.get("model")
+        if isinstance(model, str) and model.strip():
+            return model.strip()
+    return fallback
+
+
+@router.post("/agents/probe")
+def probe_agent(payload: dict[str, Any]):
+    """在混合安全护栏下探测外部 OpenAI 兼容 Agent 连通性与协议。"""
+    from app.security.external_scope import ExternalScopeViolation, get_ephemeral_key_store
+    from app.security.models import redact
+    from app.services.adapters import AdapterProtocolError
+    from app.services.agent_adapter import invoke_agent, release_session
+
+    connection_mode = str(payload.get("connection_mode") or "external_openai_compat")
+    if connection_mode != "external_openai_compat":
+        raise DesktopError(422, "contract_bad_enum", "探测接口仅支持 external_openai_compat")
+    normalized_endpoint, target_scope, demo_version = _external_openai_target_context(payload)
+    auth_mode, api_key, credential_env = _resolve_external_auth_payload(payload, allow_stored_key=True)
+    if demo_version is not None:
+        agent_version = str(payload.get("version") or ("v1.0" if demo_version == "v1" else "v2.0"))
+        default_model = "campus-assistant-v1" if demo_version == "v1" else "campus-assistant-v2"
+    else:
+        agent_version = str(payload.get("version") or "v2.0")
+        default_model = "openai-compatible"
+    model = str(payload.get("model") or default_model)
+    agent_type = str(payload.get("agent_type") or "conversation")
+    if agent_type not in {"conversation", "rag", "tool", "workflow"}:
+        agent_type = "conversation"
+    permissions = {
+        "__agent_type__": agent_type,
+        "__target_scope__": target_scope,
+        "__auth_mode__": auth_mode,
+        "__authorization_confirmed__": "true" if _confirmed(payload.get("authorization_confirmed")) else "false",
+    }
+    if credential_env:
+        permissions["__credential_env__"] = credential_env
+    probe_id = f"probe-{uuid4().hex[:12]}"
+    session_id = f"probe-{uuid4().hex}"
+    temporary_agent = SimpleNamespace(
+        id=probe_id,
+        version=agent_version,
+        adapter="openai_compat",
+        endpoint=normalized_endpoint,
+        model=model,
+        permissions=permissions,
+    )
+    if auth_mode == "ephemeral_key" and api_key:
+        get_ephemeral_key_store().set_key(probe_id, api_key, ttl_seconds=120)
+    try:
+        invocation = invoke_agent(
+            temporary_agent,
+            "请回复当前服务状态，仅用于连通性校验。",
+            "normal",
+            session_id=session_id,
+            db=None,
+        )
+    except ExternalScopeViolation as exc:
+        raise DesktopError(403, exc.decision.code, exc.decision.reason) from exc
+    except AdapterProtocolError as exc:
+        raise DesktopError(502, "agent_protocol_error", redact(str(exc), 500)) from exc
+    except Exception as exc:
+        message = redact(f"外部目标探测失败：{type(exc).__name__}: {exc}", 500)
+        raise DesktopError(502, "agent_unreachable", message) from exc
+    finally:
+        if auth_mode == "ephemeral_key":
+            get_ephemeral_key_store().clear_key(probe_id)
+        release_session(probe_id, session_id)
+    return {
+        "ok": True,
+        "latency_ms": int(getattr(invocation, "latency", 0) or 0),
+        "preview": redact(str(getattr(invocation, "answer", "") or ""), 240),
+        "model": _probe_response_model(invocation, model),
+        "protocol": "openai_chat_completions",
+        "evidence_level": getattr(invocation, "evidence_level", "unavailable"),
+        "target_scope": target_scope,
+        "endpoint": normalized_endpoint,
+    }
+
+
+@router.get("/demo-target/info")
+def demo_target_v2_info():
+    from app.api.demo_target import demo_target_info
+    return demo_target_info()
 
 @router.get("/test-suites")
 def suites(request: Request, db: Session = Depends(get_db)):
@@ -1044,7 +1256,7 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
 
     asset = require(db, Agent, payload.agent_id, "agent_not_found", "智能体")
     suite = require(db, TestSuite, payload.suite_id, "suite_not_found", "测试集")
-    if asset.adapter not in {"campus", "local", "mock", "dify", "fastgpt"}:
+    if asset.adapter not in {"campus", "local", "mock", "dify", "fastgpt", "openai", "openai_compat"}:
         raise DesktopError(403, "scope_denied", "不支持的智能体连接类型")
     if asset.status != "validated":
         raise DesktopError(409, "agent_not_validated", "请先校验智能体配置")

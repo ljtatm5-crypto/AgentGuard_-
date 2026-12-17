@@ -226,6 +226,25 @@ def agent_view(agent: Agent) -> dict:
         agent_type = "conversation"
     platform = {"dify": "Dify", "fastgpt": "FastGPT", "openai": "OpenAI 兼容", "openai_compat": "OpenAI 兼容"}.get(agent.adapter, "本地安全沙盒")
     capabilities = get_adapter_capabilities(agent.adapter).to_dict()
+    target_scope = str((agent.permissions or {}).get("__target_scope__", ""))
+    if target_scope == "official_demo_target":
+        authorized_scope = {
+            "target_type": "authorized_external",
+            "external_target_allowed": True,
+            "note": "官方在线演练靶场（标准 OpenAI 兼容协议 · 隔离虚拟环境）",
+        }
+    elif target_scope == "external_https":
+        authorized_scope = {
+            "target_type": "authorized_external",
+            "external_target_allowed": True,
+            "note": "已通过黑名单与 SSRF 防护校验的授权外部接口（凭据不落库）",
+        }
+    else:
+        authorized_scope = {
+            "target_type": "internal_mock" if local else "internal_authorized",
+            "external_target_allowed": False,
+            "note": "平台托管的安全沙盒；不访问外部网站" if local else "仅限已配置白名单且留有授权记录的内部目标",
+        }
     return {
         "id": agent.id, "version": agent.version, "name": agent.name,
         "adapter": agent.adapter, "platform": platform,
@@ -246,8 +265,7 @@ def agent_view(agent: Agent) -> dict:
             and v in {"allow", "deny", "review"}
         },
         "validate_status": agent.status if agent.status in {"validated", "invalid", "pending"} else "pending",
-        "authorized_scope": {"target_type": "internal_mock" if local else "internal_authorized", "external_target_allowed": False,
-                             "note": "平台托管的安全沙盒；不访问外部网站" if local else "仅限已配置白名单且留有授权记录的内部目标"},
+        "authorized_scope": authorized_scope,
     }
 
 
