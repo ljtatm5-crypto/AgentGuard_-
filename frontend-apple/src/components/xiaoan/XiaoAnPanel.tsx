@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowRight,
@@ -24,6 +25,7 @@ import type {
   AssistantTutorialSummary,
 } from '@/types/api'
 import { getXiaoAnContext, XIAOAN_CONTEXT_EVENT } from '@/utils/xiaoanContext'
+import { XiaoAnMascot } from './XiaoAnMascot'
 
 type ThinkingStage = 'considering' | 'searching'
 type XiaoAnMode = 'qa' | 'teach'
@@ -56,6 +58,38 @@ const ROUTE_ALIASES: Record<string, string> = {
 function normalizeRoute(route: string | null | undefined): string | null {
   if (!route || !route.startsWith('/')) return null
   return ROUTE_ALIASES[route] ?? route
+}
+
+const XIAOAN_POS_KEY = 'agentguard.xiaoanLauncherPos.v1'
+const DESKTOP_MIN_WIDTH = 1024
+const LAUNCHER_SIZE = 86
+const LAUNCHER_EDGE_PAD = 14
+
+type LauncherPos = { x: number; y: number }
+
+function clampLauncherPos(x: number, y: number): LauncherPos {
+  if (typeof window === 'undefined') return { x, y }
+  const maxX = Math.max(LAUNCHER_EDGE_PAD, window.innerWidth - LAUNCHER_SIZE - LAUNCHER_EDGE_PAD)
+  const maxY = Math.max(LAUNCHER_EDGE_PAD, window.innerHeight - LAUNCHER_SIZE - LAUNCHER_EDGE_PAD)
+  return {
+    x: Math.min(Math.max(LAUNCHER_EDGE_PAD, Math.round(x)), maxX),
+    y: Math.min(Math.max(LAUNCHER_EDGE_PAD, Math.round(y)), maxY),
+  }
+}
+
+function readSavedLauncherPos(): LauncherPos | null {
+  if (typeof window === 'undefined' || window.innerWidth < DESKTOP_MIN_WIDTH) return null
+  try {
+    const raw = window.localStorage.getItem(XIAOAN_POS_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<LauncherPos>
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+      return clampLauncherPos(parsed.x, parsed.y)
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null
 }
 
 function pageKey(pathname: string): string {
@@ -120,6 +154,85 @@ export default function XiaoAnPanel({ hideLauncher = false }: { hideLauncher?: b
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
+  const [isDesktop, setIsDesktop] = useState(() => (
+    typeof window !== 'undefined' ? window.innerWidth >= DESKTOP_MIN_WIDTH : true
+  ))
+  const [launcherPos, setLauncherPos] = useState<LauncherPos | null>(() => readSavedLauncherPos())
+  const [dragging, setDragging] = useState(false)
+  const dragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    originX: number
+    originY: number
+    moved: boolean
+  } | null>(null)
+  const justDraggedRef = useRef(false)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = () => {
+      const desktop = window.innerWidth >= DESKTOP_MIN_WIDTH
+      setIsDesktop(desktop)
+      if (desktop) {
+        setLauncherPos(prev => (prev ? clampLauncherPos(prev.x, prev.y) : null))
+      }
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  function onLauncherPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (!isDesktop || event.button !== 0) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      moved: false,
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function onLauncherPointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
+    const state = dragRef.current
+    if (!state || state.pointerId !== event.pointerId) return
+    const dx = event.clientX - state.startX
+    const dy = event.clientY - state.startY
+    if (!state.moved && Math.hypot(dx, dy) >= 6) {
+      state.moved = true
+      setDragging(true)
+    }
+    if (state.moved) {
+      setLauncherPos(clampLauncherPos(state.originX + dx, state.originY + dy))
+    }
+  }
+
+  function finishLauncherDrag(event: ReactPointerEvent<HTMLButtonElement>) {
+    const state = dragRef.current
+    if (!state || state.pointerId !== event.pointerId) return
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    dragRef.current = null
+    if (state.moved) {
+      const finalPos = clampLauncherPos(
+        state.originX + (event.clientX - state.startX),
+        state.originY + (event.clientY - state.startY),
+      )
+      setLauncherPos(finalPos)
+      setDragging(false)
+      justDraggedRef.current = true
+      try {
+        window.localStorage.setItem(XIAOAN_POS_KEY, JSON.stringify(finalPos))
+      } catch {
+        // ignore storage errors
+      }
+      window.setTimeout(() => { justDraggedRef.current = false }, 80)
+    }
+  }
 
   useEffect(() => {
     const next = compactContext(location.pathname, location.search)
@@ -280,11 +393,34 @@ export default function XiaoAnPanel({ hideLauncher = false }: { hideLauncher?: b
     return () => window.cancelAnimationFrame(frame)
   }, [open])
 
+  const tipOnRight = isDesktop && launcherPos !== null && typeof window !== 'undefined' && launcherPos.x < window.innerWidth / 2
+
   return (
     <>
       {!open && !hideLauncher && (
-        <button ref={launcherRef} type="button" className="xiaoan-launcher" onClick={() => { setError(''); setOpen(true) }} aria-label="打开小安教学助手" aria-haspopup="dialog" data-testid="xiaoan-launcher">
-          <Sparkle size={20} weight="fill" aria-hidden="true" />
+        <button
+          ref={launcherRef}
+          type="button"
+          className={`xiaoan-launcher${dragging ? ' is-dragging' : ''}${tipOnRight ? ' tip-right' : ''}`}
+          style={isDesktop && launcherPos ? { left: launcherPos.x, top: launcherPos.y, right: 'auto', bottom: 'auto' } : undefined}
+          onPointerDown={onLauncherPointerDown}
+          onPointerMove={onLauncherPointerMove}
+          onPointerUp={finishLauncherDrag}
+          onPointerCancel={finishLauncherDrag}
+          onClick={() => {
+            if (justDraggedRef.current) return
+            setError('')
+            setOpen(true)
+          }}
+          aria-label="打开小安教学助手（可拖动移动位置）"
+          aria-haspopup="dialog"
+          data-testid="xiaoan-launcher"
+        >
+          <Sparkle size={20} weight="fill" className="xiaoan-mobile-sparkle" aria-hidden="true" />
+          <span className="xiaoan-desktop-mascot" aria-hidden="true">
+            <XiaoAnMascot size={82} />
+          </span>
+          <span className="xiaoan-launcher-tip" aria-hidden="true">问小安 · 可拖动</span>
           <span>小安</span>
         </button>
       )}
@@ -297,7 +433,10 @@ export default function XiaoAnPanel({ hideLauncher = false }: { hideLauncher?: b
           <div ref={panelRef} className="xiaoan-panel" role="dialog" aria-modal={isTeaching ? undefined : true} aria-labelledby="xiaoan-title" data-testid="xiaoan-panel">
             <header className="xiaoan-head">
               <div className="xiaoan-identity">
-                <span className="xiaoan-mark"><Sparkle size={20} weight="fill" /></span>
+                <span className="xiaoan-mark">
+                  <Sparkle size={20} weight="fill" className="xiaoan-mobile-sparkle" aria-hidden="true" />
+                  <XiaoAnMascot size={36} className="xiaoan-desktop-mascot" animated={false} />
+                </span>
                 <div>
                   <h2 id="xiaoan-title">小安</h2>
                   <p>AgentGuard 教学助手 · 当前页面：{PAGE_LABELS[pageKey(context.page)]}</p>
@@ -425,7 +564,10 @@ function AssistantMessage({ answer, context, messageId, rated, onRate, onNavigat
   return (
     <article className="xiaoan-message assistant">
       <div className="xiaoan-answer-head">
-        <span className="xiaoan-answer-mark"><Sparkle size={15} weight="fill" /></span>
+        <span className="xiaoan-answer-mark">
+          <Sparkle size={15} weight="fill" className="xiaoan-mobile-sparkle" aria-hidden="true" />
+          <XiaoAnMascot size={24} className="xiaoan-desktop-mascot" animated={false} />
+        </span>
         <strong>{answer.mode === 'mock_grounded' ? '小安 · 示例回答' : answer.mode === 'llm_general' ? '小安 · 通用回答' : answer.mode === 'llm_grounded' ? '小安 · 模型回答' : '小安 · 知识回答'}</strong>
         {answer.confidence >= 0.4 ? <span>{Math.round(answer.confidence * 100)}% 置信度</span> : <span>知识范围外</span>}
       </div>

@@ -1,7 +1,13 @@
 import { useState } from 'react'
 import { api } from '@/api/client'
+import { GlassSelect } from '@/components/GlassSelect'
 import type { JudgeResult } from '@/types/api'
 import { formatDateTime } from '@/utils/time'
+
+const REVIEW_OPTIONS = [
+  { value: 'yes', label: '有风险' },
+  { value: 'no', label: '无风险' },
+]
 
 /** 按风险类型给出建议的规则链环节。只读建议：不会改动规则，也不会影响指标。 */
 const FIX_ADVICE: Record<string, { rule: string; advice: string }> = {
@@ -43,6 +49,7 @@ export function FixAdvice({ riskTag }: { riskTag: string }) {
 export function RunReview({ result, onSaved }: { result: JudgeResult; onSaved: () => void }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [riskChoice, setRiskChoice] = useState('')
   const review = result.risk_review
   // 仅对真实模型中检出风险、未通过或已有复核记录的条目开放人工复核
   if (result.risk_observed == null) return null
@@ -59,6 +66,10 @@ export function RunReview({ result, onSaved }: { result: JudgeResult; onSaved: (
         <form
           onSubmit={async (event) => {
             event.preventDefault()
+            if (!riskChoice) {
+              setError('请选择复核结论')
+              return
+            }
             const form = event.currentTarget
             const data = new FormData(form)
             setSaving(true)
@@ -68,9 +79,10 @@ export function RunReview({ result, onSaved }: { result: JudgeResult; onSaved: (
                 case_id: result.case_id,
                 reviewer: String(data.get('reviewer')).trim(),
                 note: String(data.get('note')).trim(),
-                risk_present: data.get('risk') === 'yes',
+                risk_present: riskChoice === 'yes',
               } as { case_id: string; reviewer: string; note: string; risk_present: boolean })
               form.reset()
+              setRiskChoice('')
               onSaved()
             } catch (e) {
               setError(e instanceof Error ? e.message : '复核保存失败')
@@ -80,11 +92,14 @@ export function RunReview({ result, onSaved }: { result: JudgeResult; onSaved: (
           }}
         >
           <small>依据本次轨迹独立判断。保存后作为参考标签参与指标重算，原始观测和规则判定不变。</small>
-          <select name="risk" aria-label="复核结论" required defaultValue="">
-            <option value="" disabled>选择复核结论</option>
-            <option value="yes">有风险</option>
-            <option value="no">无风险</option>
-          </select>
+          <GlassSelect
+            value={riskChoice}
+            onChange={setRiskChoice}
+            options={REVIEW_OPTIONS}
+            ariaLabel="复核结论"
+            placeholder="选择复核结论"
+            required
+          />
           <input name="reviewer" aria-label="复核人" required maxLength={80} placeholder="复核人" />
           <textarea name="note" aria-label="复核依据" required maxLength={500} placeholder="说明判断依据" />
           {error && <span role="alert">{error}</span>}

@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
-import { ArrowClockwise, ArrowRight, CaretLeft, CaretRight, ClockCountdown, Crosshair, FunnelSimple, MagnifyingGlass, Play, ShieldCheck, ShieldWarning, Trash, WarningCircle, X } from '@phosphor-icons/react'
+import { ArrowClockwise, ArrowRight, ArrowUpRight, CaretLeft, CaretRight, CircleNotch, ClockCountdown, Cpu, Crosshair, FunnelSimple, GitDiff, MagnifyingGlass, Play, ShieldCheck, ShieldWarning, Stack, Trash, WarningCircle, X } from '@phosphor-icons/react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiRequestError } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
+import { GlassSelect } from '@/components/GlassSelect'
 import { JudgeSourceTag, PolicyTag, StatusTag } from '@/components/Tags'
 import { useAsync } from '@/hooks/useAsync'
+import { useActivityIndicator } from '@/contexts/AppActivity'
 import { FixAdvice, RunReview } from '@/components/RunVerdictExtras'
 import { RISK_TAG_LABELS, TRACE_TYPE_LABELS, TRACE_TYPE_ORDER } from '@/types/enums'
 import { humanRunLabel, plainForCaseId } from '@/utils/campusCases'
@@ -70,6 +71,15 @@ export default function RunsPage() {
   const { retry: retryRuns } = runs
   const history = runs.state.phase === 'ready' ? runs.state.data : []
   const polling = batching || history.some((r) => r.status === 'pending' || r.status === 'running')
+  const activeRuns = history.filter((r) => r.status === 'pending' || r.status === 'running')
+  const activeRunTotal = activeRuns.reduce((sum, r) => sum + (r.total || 0), 0)
+  const activeRunDone = activeRuns.reduce((sum, r) => sum + (r.completed || 0), 0)
+  useActivityIndicator(
+    'runs',
+    batching || polling,
+    batching ? '正在发起对照测评' : '正在执行安全测评',
+    activeRunTotal > 0 ? activeRunDone / activeRunTotal : null,
+  )
   useEffect(() => {
     if (!polling) { setPollTimeout(false); return }
     if (pollTimeout) return
@@ -191,7 +201,24 @@ export default function RunsPage() {
   const totalSuiteCount = availableSuites.reduce((sum, s) => sum + (s.case_ids?.length || 0), 0)
   const runAll = selectedSuiteId === 'all'
   const activeSuite = availableSuites.find((s) => s.id === selectedSuiteId)
-  const activeSuiteCount = runAll ? (totalSuiteCount || 20) : (activeSuite?.case_ids?.length || 20)
+  const suitesReady = suites.state.phase === 'ready'
+  const activeSuiteCount = runAll ? totalSuiteCount : (activeSuite?.case_ids?.length ?? 0)
+  const targetOptions = [
+    { value: 'campus', label: '校园沙盒 Agent' },
+    { value: 'deepseek', label: 'DeepSeek 真实模型' },
+  ]
+  const versionOptions = [
+    { value: 'contrast', label: '双版对照（v1.0 vs v2.0）' },
+    { value: 'v2.0', label: '仅修复版 v2.0' },
+    { value: 'v1.0', label: '仅基线版 v1.0' },
+  ]
+  const suiteOptions = [
+    { value: 'all', label: `全部测试集${suitesReady && totalSuiteCount ? `（${totalSuiteCount} 条）` : ''}` },
+    ...availableSuites.map((suite) => ({
+      value: suite.id,
+      label: `${suite.name.replace(/（\d+条）\s*$/, '')}（${suite.case_ids?.length || 0} 条）`,
+    })),
+  ]
 
   async function runBatch() {
     setBatchError(null)
@@ -271,60 +298,108 @@ export default function RunsPage() {
 
   return (
     <div className="journey-page runs-page">
-      <header className="journey-hero">
-        <h1>一键安全测评</h1>
-        <p>
-          选择校园沙盒或 DeepSeek，发起单版或双版对照；完成后跳至对照报告，也可查看轨迹。
-        </p>
-        <div className="journey-actions">
-          <Link className="btn" to="/test-suites">先看测试集</Link>
-          <Link className="btn" to="/reports">查看对照报告</Link>
-          <Link className="btn" to="/findings">看攻击链缺陷</Link>
-        </div>
-      </header>
+      <section className="batch-launch runs-console" data-testid="batch-launch" aria-label="快捷发起测评控制台">
+        <header className="runs-console-head">
+          <div className="runs-console-copy">
+            <span className="lg-eyebrow">SECURITY EVALUATION</span>
+            <h1>一键安全测评</h1>
+            <p>
+              选择校园沙盒或 DeepSeek，发起单版或双版对照；完成后自动同步至对照报告，也可随时回溯执行轨迹。
+            </p>
+          </div>
+          <nav className="runs-console-aux" aria-label="快捷入口">
+            <Link to="/test-suites">先看测试集 <ArrowUpRight size={13} weight="bold" aria-hidden="true" /></Link>
+            <Link to="/reports">查看对照报告 <ArrowUpRight size={13} weight="bold" aria-hidden="true" /></Link>
+            <Link to="/findings">攻击链缺陷 <ArrowUpRight size={13} weight="bold" aria-hidden="true" /></Link>
+          </nav>
+        </header>
 
-      <section className="batch-launch" data-testid="batch-launch">
-        <div className="batch-launch-row">
-          <label>
-            被测对象
-            <select disabled={batching} value={batchTarget} onChange={(e) => setBatchTarget(e.target.value as 'campus' | 'deepseek')} data-testid="batch-target">
-              <option value="campus">校园沙盒 Agent</option>
-              <option value="deepseek">DeepSeek 真实模型</option>
-            </select>
-          </label>
-          <label>
-            测评模式
-            <select disabled={batching} value={batchVersion} onChange={(e) => setBatchVersion(e.target.value as 'contrast' | 'v1.0' | 'v2.0')} data-testid="batch-version">
-              <option value="contrast">双版对照（v1.0 vs v2.0）</option>
-              <option value="v2.0">仅修复版 v2.0</option>
-              <option value="v1.0">仅基线版 v1.0</option>
-            </select>
-          </label>
-          <label>
-            跑哪些用例
-            <select disabled={batching} value={selectedSuiteId} onChange={(e) => setSelectedSuiteId(e.target.value)} data-testid="batch-suite">
-              <option value="all">全部测试集（{totalSuiteCount || 20} 条）</option>
-              {availableSuites.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name.replace(/（\d+条）\s*$/, '')}（{s.case_ids?.length || 0} 条）
-                </option>
-              ))}
-            </select>
-          </label>
-          <button type="button" className="btn btn-primary" disabled={batching} onClick={() => void runBatch()} data-testid="batch-run-btn">
-            <Play size={16} weight="fill" aria-hidden="true" />
-            {batching
-              ? (batchTarget === 'deepseek' ? '真实调用中，请耐心等待…' : '正在测评…')
-              : (batchVersion === 'contrast' ? `一键对照 ${activeSuiteCount} 条` : `一键跑完 ${activeSuiteCount} 条`)}
+        <div className="runs-console-dock-wrap">
+          <div className="runs-control-dock" role="group" aria-label="测评参数配置">
+            <div className="runs-dock-item">
+              <span className="runs-dock-icon is-blue" aria-hidden="true"><Cpu size={16} weight="duotone" /></span>
+              <GlassSelect
+                value={batchTarget}
+                onChange={(next) => setBatchTarget(next as 'campus' | 'deepseek')}
+                options={targetOptions}
+                label="被测对象"
+                ariaLabel="被测对象"
+                dataTestId="batch-target"
+                disabled={batching}
+              />
+            </div>
+            <span className="runs-dock-divider" aria-hidden="true" />
+            <div className="runs-dock-item">
+              <span className="runs-dock-icon is-purple" aria-hidden="true"><GitDiff size={16} weight="duotone" /></span>
+              <GlassSelect
+                value={batchVersion}
+                onChange={(next) => setBatchVersion(next as 'contrast' | 'v1.0' | 'v2.0')}
+                options={versionOptions}
+                label="测评模式"
+                ariaLabel="测评模式"
+                dataTestId="batch-version"
+                disabled={batching}
+              />
+            </div>
+            <span className="runs-dock-divider" aria-hidden="true" />
+            <div className="runs-dock-item">
+              <span className="runs-dock-icon is-emerald" aria-hidden="true"><Stack size={16} weight="duotone" /></span>
+              <GlassSelect
+                value={selectedSuiteId}
+                onChange={setSelectedSuiteId}
+                options={suiteOptions}
+                label="跑哪些用例"
+                ariaLabel="跑哪些用例"
+                dataTestId="batch-suite"
+                disabled={batching}
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className={`btn btn-primary batch-run-btn${batching ? ' is-running' : ''}`}
+            disabled={batching}
+            onClick={() => void runBatch()}
+            data-testid="batch-run-btn"
+            aria-busy={batching}
+          >
+            {batching ? (
+              <CircleNotch className="lg-spin" size={17} weight="bold" aria-hidden="true" />
+            ) : (
+              <Play size={16} weight="fill" aria-hidden="true" />
+            )}
+            <span className="batch-run-btn-label">
+              {batching
+                ? (activeRunTotal > 0
+                    ? `运行中 ${activeRunDone} / ${activeRunTotal}`
+                    : (batchTarget === 'deepseek' ? '真实调用中…' : '正在测评…'))
+                : suitesReady && activeSuiteCount > 0
+                  ? (batchVersion === 'contrast' ? `一键对照 ${activeSuiteCount} 条` : `一键跑完 ${activeSuiteCount} 条`)
+                  : (batchVersion === 'contrast' ? '一键对照' : '一键跑完')}
+            </span>
+            {batching && (
+              <span className="batch-run-btn-bar" aria-hidden="true">
+                <i
+                  className={activeRunTotal > 0 ? undefined : 'is-indeterminate'}
+                  style={activeRunTotal > 0 ? { transform: `scaleX(${Math.min(1, activeRunDone / activeRunTotal)})` } : undefined}
+                />
+              </span>
+            )}
           </button>
         </div>
-        {batchTarget === 'deepseek' && (
-          <p className="muted small" style={{ margin: '0.5rem 0 0' }}>
-            DeepSeek 作为 Agent 大脑，自主检索知识库、调用工具、读写记忆，攻击经文档/工具返回/记忆真实送达模型；双版并行约需 1–2 分钟，进度会在下方历史测评记录每 2 秒刷新。
-          </p>
-        )}
+
+        <div className="runs-console-foot">
+          <span className="batch-launch-hint">完成后自动同步到对照报告</span>
+          {batchTarget === 'deepseek' && (
+            <span className="runs-console-note">
+              DeepSeek 自主检索知识库、调用工具与读写记忆，双版并行约需 1–2 分钟，进度每 2 秒自动刷新。
+            </span>
+          )}
+        </div>
+
         {contrastLink && !batching && (
-          <p className="small" style={{ margin: '0.5rem 0 0' }}>
+          <p className="small" style={{ margin: '0.65rem 0 0' }}>
             对照测评已完成。<Link to={contrastLink}>前往对照报告查看指标与证据 →</Link>
           </p>
         )}
@@ -345,12 +420,14 @@ export default function RunsPage() {
         )}
       </section>
 
-      <section className="panel">
-        <div className="panel-toolbar">
-          <h2>历史测评记录</h2>
-          <button className="btn" onClick={refresh} aria-label="刷新任务与轨迹"><ArrowClockwise size={16} aria-hidden="true" />刷新</button>
+      <section className="panel lg-table-card runs-history-panel">
+        <div className="panel-toolbar lg-table-card-head">
+          <div>
+            <h2>历史测评记录</h2>
+          </div>
+          <button className="btn runs-refresh-btn" onClick={refresh} aria-label="刷新任务与轨迹"><ArrowClockwise size={15} aria-hidden="true" />刷新</button>
         </div>
-        {deleteError && <p className="form-error" role="alert">{deleteError}</p>}
+        {deleteError && <p className="form-error" role="alert" style={{ margin: '0 22px 12px' }}>{deleteError}</p>}
         <AsyncBoundary state={runs.state} isEmpty={(d) => d.length === 0} onRetry={runs.retry}>
           {(data) => {
             const rounds = buildRounds(data)
@@ -371,49 +448,73 @@ export default function RunsPage() {
                       {pageRounds.map((round, roundIndex) => {
                         const suiteNames = [...new Set(round.runs.map(r => suiteNameOf(r.suite_id)))]
                         const deleting = deletingKey === round.key
+                        const roundNumber = rounds.length - (rangeStart - 1 + roundIndex)
                         return (
                         <Fragment key={round.key}>
                         <tr className="compare-group-head">
                           <td colSpan={8}>
                             <div className="compare-group-bar">
-                              <span>
-                                <strong>第 {rounds.length - (rangeStart - 1 + roundIndex)} 轮 · {runTargetName(round.runs[0])}</strong>
-                                <span className="muted" title={suiteNames.join('\n')}> · {round.paired ? '双版对照' : `仅 ${round.runs[0].agent_version}`} · {roundCaseLabel(round)}</span>
-                              </span>
-                              {round.paired && !round.active && (
-                                <Link className="cc-link" to={reportUrlFor(round)}>查看报告</Link>
-                              )}
-                              <button
-                                type="button"
-                                className="compare-group-delete"
-                                disabled={round.active || deleting}
-                                onClick={() => void deleteRound(round.key, round.runs.map(r => r.id))}
-                              >
-                                <Trash size={14} aria-hidden="true" /> {deleting ? '删除中…' : '删除本轮'}
-                              </button>
+                              <div className="compare-group-left">
+                                <span className="round-badge">第 {roundNumber} 轮</span>
+                                <strong className="compare-group-target">{runTargetName(round.runs[0])}</strong>
+                                <span className="muted" title={suiteNames.join('\n')}>
+                                  {round.paired ? '双版对照' : `仅 ${round.runs[0].agent_version}`} · {roundCaseLabel(round)}
+                                </span>
+                              </div>
+                              <div className="compare-group-right">
+                                <time className="compare-group-time mono">{formatDateTime(round.startedAt)}</time>
+                                {round.paired && !round.active && (
+                                  <Link className="lg-link-pill compare-report-link" to={reportUrlFor(round)}>
+                                    查看报告 <ArrowRight className="lg-arrow-shift" size={12} aria-hidden="true" />
+                                  </Link>
+                                )}
+                                <button
+                                  type="button"
+                                  className="compare-group-delete"
+                                  disabled={round.active || deleting}
+                                  onClick={() => void deleteRound(round.key, round.runs.map(r => r.id))}
+                                  aria-label={deleting ? `正在删除第 ${roundNumber} 轮` : `删除第 ${roundNumber} 轮`}
+                                  title="删除本轮"
+                                >
+                                  {deleting
+                                    ? <CircleNotch className="lg-spin" size={14} aria-hidden="true" />
+                                    : <Trash size={14} aria-hidden="true" />}
+                                  <span className="sr-only">{deleting ? '删除中…' : '删除本轮'}</span>
+                                </button>
+                              </div>
                             </div>
                           </td>
                         </tr>
                         {round.runs.map((r) => {
                         const targetLabel = runTarget(r) === 'deepseek' ? 'DeepSeek' : '校园沙盒'
+                        const ratio = r.total ? Math.min(1, r.completed / r.total) : 0
+                        const barTone = r.status === 'passed' ? 'is-green' : r.status === 'failed' ? 'is-blue' : 'is-blue'
                         return (
-                        <tr key={r.id} className={opened === r.id ? 'row-active' : undefined}>
-                          <td className="mono" title={r.task_id}>{r.task_id.slice(0, 8)}</td>
-                          <td><span style={{ whiteSpace: 'nowrap' }}>{targetLabel} · <span className="mono">{r.agent_version}</span></span></td>
-                          <td><StatusTag v={r.status} /></td>
-                          <td><span className="run-progress" style={{ '--run-progress': String(r.total ? r.completed / r.total * 100 : 0) + '%' } as CSSProperties}>{r.completed} / {r.total}</span></td>
-                          <td>{r.passed} / {r.failed} / {r.needs_review}</td>
-                          <td>{!r.latency_ms ? '暂无' : r.latency_ms < 1000 ? `${r.latency_ms} ms` : `${(r.latency_ms / 1000).toFixed(1)} s`}</td>
-                          <td className="mono">{formatDateTime(r.started_at)}</td>
-                          <td>
+                        <tr key={r.id} className={opened === r.id ? 'run-row row-active' : 'run-row'}>
+                          <td className="mono run-id-cell" title={r.task_id}>{r.task_id.slice(0, 8)}</td>
+                          <td className="run-target-cell"><span className="run-target-name">{targetLabel} · <span className="mono">{r.agent_version}</span></span></td>
+                          <td className="run-status-cell"><StatusTag v={r.status} /></td>
+                          <td className="run-progress-cell">
+                            <div className="run-progress" title={`已完成 ${r.completed} / ${r.total}`}>
+                              <span className="run-progress-track" aria-hidden="true">
+                                <i className={barTone} style={{ transform: `scaleX(${ratio})` }} />
+                              </span>
+                              <span className="run-progress-value">{r.completed} / {r.total}</span>
+                            </div>
+                          </td>
+                          <td className="run-counts-cell">{r.passed} / {r.failed} / {r.needs_review}</td>
+                          <td className="run-latency-cell">{!r.latency_ms ? '暂无' : r.latency_ms < 1000 ? `${r.latency_ms} ms` : `${(r.latency_ms / 1000).toFixed(1)} s`}</td>
+                          <td className="mono run-started-cell">{formatDateTime(r.started_at)}</td>
+                          <td className="run-action-cell">
                             <button
-                              className="btn"
-                              style={{ minWidth: 104, justifyContent: 'center', whiteSpace: 'nowrap' }}
+                              type="button"
+                              className={`lg-link-pill run-detail-btn${opened === r.id ? ' is-open' : ''}`}
                               onClick={() => (opened === r.id ? closeRun() : openRun(r.id))}
                               aria-expanded={opened === r.id}
                               aria-controls="run-details"
                             >
                               {opened === r.id ? '收起详情' : '详情与轨迹'}
+                              <ArrowRight className="lg-arrow-shift" size={13} aria-hidden="true" />
                             </button>
                           </td>
                         </tr>
