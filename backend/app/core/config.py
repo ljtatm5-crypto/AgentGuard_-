@@ -42,11 +42,42 @@ def _load_local_env_files() -> None:
 
 _load_local_env_files()
 
+_PROJECT_DEEPSEEK_KEY_ENV = "AGENTGUARD_DEEPSEEK_API_KEY"
+_LEGACY_DEEPSEEK_KEY_ENV = "DEEPSEEK_API_KEY"
+_LEGACY_DEEPSEEK_KEY_SELECTORS = (
+    "AGENTGUARD_LLM_API_KEY_ENV",
+    "AGENTGUARD_XIAOAN_LLM_API_KEY_ENV",
+)
+
+
+def _upgrade_legacy_llm_key_wiring() -> None:
+    """Bridge legacy process-level Vercel wiring to the project-scoped key.
+
+    Local .env files still ignore DEEPSEEK_API_KEY. A process-level secret is
+    adopted only when a deployment explicitly selected it through one of the
+    legacy LLM selectors; those selectors are then normalized before validation.
+    """
+    selectors = [
+        name
+        for name in _LEGACY_DEEPSEEK_KEY_SELECTORS
+        if (os.environ.get(name) or "").strip() == _LEGACY_DEEPSEEK_KEY_ENV
+    ]
+    if not selectors:
+        return
+    legacy = (os.environ.get(_LEGACY_DEEPSEEK_KEY_ENV) or "").strip()
+    if not legacy or "${" in legacy or "$(" in legacy:
+        return
+    if not (os.environ.get(_PROJECT_DEEPSEEK_KEY_ENV) or "").strip():
+        os.environ[_PROJECT_DEEPSEEK_KEY_ENV] = legacy
+    for name in selectors:
+        os.environ[name] = _PROJECT_DEEPSEEK_KEY_ENV
+
+
 # Exact credential variable allowlists per assistant provider. Requiring an
 # AGENTGUARD_ prefix alone would still let a misconfiguration point the model
 # at AGENTGUARD_WRITE_TOKEN or AGENTGUARD_DATABASE_URL.
 API_KEY_ENV_ALLOWLIST: dict[str, frozenset[str]] = {
-    "llm_api_key_env": frozenset({"AGENTGUARD_DEEPSEEK_API_KEY"}),
+    "llm_api_key_env": frozenset({_PROJECT_DEEPSEEK_KEY_ENV}),
     "xiaoan_llm_api_key_env": frozenset({
         "AGENTGUARD_DEEPSEEK_API_KEY",
         "AGENTGUARD_XIAOAN_LLM_KEY",
@@ -144,4 +175,5 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    _upgrade_legacy_llm_key_wiring()
     return Settings()

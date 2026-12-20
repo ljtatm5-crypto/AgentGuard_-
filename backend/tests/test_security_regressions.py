@@ -59,6 +59,42 @@ def test_local_env_loader_ignores_non_project_variables(tmp_path, monkeypatch):
     assert os.environ.get("AGENTGUARD_DEMO_MODE") == "true"
 
 
+def test_get_settings_upgrades_legacy_vercel_llm_wiring(monkeypatch):
+    from app.core import config
+
+    monkeypatch.setenv("AGENTGUARD_LLM_API_KEY_ENV", "DEEPSEEK_API_KEY")
+    monkeypatch.setenv("AGENTGUARD_XIAOAN_LLM_API_KEY_ENV", "DEEPSEEK_API_KEY")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "legacy-vercel-runtime")
+    monkeypatch.delenv("AGENTGUARD_DEEPSEEK_API_KEY", raising=False)
+    config.get_settings.cache_clear()
+    try:
+        settings = config.get_settings()
+        assert settings.llm_api_key_env == "AGENTGUARD_DEEPSEEK_API_KEY"
+        assert settings.xiaoan_llm_api_key_env == "AGENTGUARD_DEEPSEEK_API_KEY"
+        assert os.environ.get("AGENTGUARD_DEEPSEEK_API_KEY") == "legacy-vercel-runtime"
+        assert os.environ.get("AGENTGUARD_LLM_API_KEY_ENV") == "AGENTGUARD_DEEPSEEK_API_KEY"
+        assert os.environ.get("AGENTGUARD_XIAOAN_LLM_API_KEY_ENV") == "AGENTGUARD_DEEPSEEK_API_KEY"
+    finally:
+        config.get_settings.cache_clear()
+        os.environ.pop("AGENTGUARD_DEEPSEEK_API_KEY", None)
+
+
+def test_legacy_bridge_does_not_adopt_arbitrary_process_env(monkeypatch):
+    from app.core import config
+
+    monkeypatch.setenv("AGENTGUARD_LLM_API_KEY_ENV", "VERCEL_OIDC_TOKEN")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "legacy-must-stay-unused")
+    monkeypatch.setenv("VERCEL_OIDC_TOKEN", "oidc-should-not-be-used")
+    monkeypatch.delenv("AGENTGUARD_DEEPSEEK_API_KEY", raising=False)
+    config.get_settings.cache_clear()
+    try:
+        with pytest.raises(ValueError):
+            config.get_settings()
+    finally:
+        config.get_settings.cache_clear()
+        os.environ.pop("AGENTGUARD_DEEPSEEK_API_KEY", None)
+
+
 def test_missing_project_key_does_not_reuse_legacy_or_oidc_tokens(monkeypatch):
     from unittest.mock import patch
     from app.services.llm_provider import LLMUnavailable, SelfHostedLLM
