@@ -35,9 +35,21 @@ function emptySession(): TargetSession {
   return { messages: [], probe: null, scenario: null, activeMessageId: null }
 }
 
-function lastAgentMessageId(list: ChatItem[]): string | null {
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (list[i].role === 'agent') return list[i].id
+function resolveActiveMessageId(session: TargetSession): string | null {
+  if (session.activeMessageId && session.messages.some((m) => m.id === session.activeMessageId)) {
+    return session.activeMessageId
+  }
+  if (!session.probe) return null
+  try {
+    const targetJson = JSON.stringify(session.probe)
+    for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+      const m = session.messages[i]
+      if (m.role === 'agent' && m.probeSnapshot && JSON.stringify(m.probeSnapshot) === targetJson) {
+        return m.id
+      }
+    }
+  } catch {
+    // ignore serialization issues
   }
   return null
 }
@@ -326,7 +338,7 @@ export default function WorkbenchPage() {
   const [focusEventIds, setFocusEventIds] = useState<string[]>([])
   const [messages, setMessages] = useState<ChatItem[]>(initial[initial.activeTarget].messages)
   const [activeMessageId, setActiveMessageId] = useState<string | null>(
-    initial[initial.activeTarget].activeMessageId ?? lastAgentMessageId(initial[initial.activeTarget].messages),
+    () => resolveActiveMessageId(initial[initial.activeTarget]),
   )
   const messagesRef = useRef<HTMLDivElement>(null)
   const reduceMotion = useReducedMotion()
@@ -432,7 +444,7 @@ export default function WorkbenchPage() {
     setMessages(saved[next].messages)
     setProbe(saved[next].probe)
     setScenario(saved[next].scenario)
-    setActiveMessageId(saved[next].activeMessageId ?? lastAgentMessageId(saved[next].messages))
+    setActiveMessageId(resolveActiveMessageId(saved[next]))
     setDraft('')
     setError('')
     setShowTech(false)
@@ -495,7 +507,7 @@ export default function WorkbenchPage() {
 
   async function reviewInference(status: 'confirmed' | 'rejected') {
     if (!probe?.inference || reviewing) return
-    const targetMsgId = activeMessageId ?? lastAgentMessageId(messages)
+    const targetMsgId = activeMessageId
     const updatedProbe: WorkbenchProbe = {
       ...probe,
       inference: { ...probe.inference, status },
