@@ -27,7 +27,8 @@ type Props = {
 }
 
 type MenuPosition = {
-  top: number
+  top?: number
+  bottom?: number
   left: number
   width: number
   maxHeight: number
@@ -151,8 +152,9 @@ export function GlassSelect({
       const width = Math.min(Math.max(rect.width, 196), window.innerWidth - viewportPadding * 2)
       const left = Math.min(Math.max(viewportPadding, rect.left), window.innerWidth - width - viewportPadding)
       const maxHeight = Math.max(140, Math.min(320, placement === 'bottom' ? spaceBelow : spaceAbove))
-      const top = placement === 'bottom' ? rect.bottom + gap : rect.top - gap
-      setPosition({ top, left, width, maxHeight, placement })
+      const top = placement === 'bottom' ? rect.bottom + gap : undefined
+      const bottom = placement === 'top' ? window.innerHeight - rect.top + gap : undefined
+      setPosition({ top, bottom, left, width, maxHeight, placement })
     }
     update()
     const timer = window.setTimeout(update, 40)
@@ -205,6 +207,7 @@ export function GlassSelect({
             style={{
               position: 'fixed',
               top: position.top,
+              bottom: position.bottom,
               left: position.left,
               width: position.width,
               maxHeight: position.maxHeight,

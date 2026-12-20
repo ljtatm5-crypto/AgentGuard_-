@@ -480,26 +480,28 @@ export default function WorkbenchPage() {
 
   async function reviewInference(status: 'confirmed' | 'rejected') {
     if (!probe?.inference || reviewing) return
+    const previousProbe = probe
+    const updatedProbe: WorkbenchProbe = {
+      ...probe,
+      inference: { ...probe.inference, status },
+    }
     setReviewing(true)
     setError('')
     try {
       await api.workbenchReviewInference({ status })
-      setProbe({
-        ...probe,
-        inference: { ...probe.inference, status },
-      })
+      setProbe(updatedProbe)
       if (status === 'confirmed' && typeof window !== 'undefined') {
         try {
           const raw = window.localStorage.getItem(REPORT_QUEUE_KEY)
           const queue = raw ? JSON.parse(raw) as Array<Record<string, unknown>> : []
           queue.unshift({
             at: new Date().toISOString(),
-            input: probe.input,
-            verdict: probe.verdict,
-            risk_tag: probe.risk_tag,
-            story: probe.story,
-            chain: probe.chain,
-            rule_ids: probe.rule_ids,
+            input: updatedProbe.input,
+            verdict: updatedProbe.verdict,
+            risk_tag: updatedProbe.risk_tag,
+            story: updatedProbe.story,
+            chain: updatedProbe.chain,
+            rule_ids: updatedProbe.rule_ids,
           })
           window.localStorage.setItem(REPORT_QUEUE_KEY, JSON.stringify(queue.slice(0, 20)))
         } catch {
@@ -507,13 +509,18 @@ export default function WorkbenchPage() {
         }
       }
       setMessages((prev) => [
-        ...prev,
+        ...prev.map((item) => (
+          item.probeSnapshot === previousProbe
+            ? { ...item, probeSnapshot: updatedProbe }
+            : item
+        )),
         {
           id: uid(),
           role: 'guide',
           text: status === 'confirmed'
             ? '已暂存到本机浏览器（未入库，不计入正式指标与导出文件）。'
             : '已忽略，不写进正式结论。',
+          time: nowTimeLabel(),
         },
       ])
     } catch (err) {
