@@ -36,7 +36,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
+    version="0.2.0",
     description="面向 AI 智能体的可观察测试与安全回归平台",
     lifespan=lifespan,
 )
