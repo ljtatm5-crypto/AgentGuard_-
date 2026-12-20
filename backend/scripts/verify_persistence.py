@@ -133,16 +133,19 @@ def main() -> None:
             assert plan is not None and plan.finding_id == ids["finding"] and plan.run_id == ids["run"]
     finally:
         with SessionLocal() as db:
-            # FK-safe cleanup; handles partial graphs if a previous step failed.
+            # FK-safe cleanup; flush each level so PostgreSQL receives deletes
+            # in strict child-before-parent order (models have no ORM relationships).
             feedback = db.get(AssistantFeedback, ids["feedback"])
             if feedback is not None:
                 db.delete(feedback)
+            db.flush()
             plan = db.get(AssistantRemediationPlan, ids["plan"])
             if plan is not None:
                 db.delete(plan)
             message = db.get(AssistantMessage, ids["message"])
             if message is not None:
                 db.delete(message)
+            db.flush()
             session = db.get(AssistantSession, ids["session"])
             if session is not None:
                 db.delete(session)
@@ -151,15 +154,18 @@ def main() -> None:
                 db.delete(finding)
             for event in db.scalars(select(TraceEvent).where(TraceEvent.run_id == ids["run"])).all():
                 db.delete(event)
+            db.flush()
             run = db.get(TestRun, ids["run"])
             if run is not None:
                 db.delete(run)
             auth = db.get(AuthorizationRecord, ids["auth"])
             if auth is not None:
                 db.delete(auth)
+            db.flush()
             case = db.get(TestCase, ids["case"])
             if case is not None:
                 db.delete(case)
+            db.flush()
             suite = db.get(TestSuite, ids["suite"])
             if suite is not None:
                 db.delete(suite)
