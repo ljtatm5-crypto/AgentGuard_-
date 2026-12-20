@@ -6,7 +6,9 @@ services:
     environment:
       AGENTGUARD_DATABASE_URL: sqlite:////data/agentguard.db
       AGENTGUARD_CORS_ORIGINS: http://localhost:5173
+      AGENTGUARD_ENVIRONMENT: development
       AGENTGUARD_DEMO_MODE: "true"
+      AGENTGUARD_ALLOW_ANONYMOUS_WRITES: "true"
       AGENTGUARD_ALLOWED_TARGET_HOSTS: localhost,127.0.0.1,host.docker.internal
     volumes:
       - agentguard-data:/data

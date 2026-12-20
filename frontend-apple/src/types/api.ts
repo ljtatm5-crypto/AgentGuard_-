@@ -22,59 +22,13 @@ export interface ApiError {
   detail?: Record<string, unknown>
 }
 
-/** 授权范围 —— 区分本地沙盒、已授权内部环境与受控外部接口 */
+/** 授权范围 —— B 的红线：只允许自建靶场或已明确授权的内部环境 */
 export interface AuthorizedScope {
-  /** internal_mock = 团队自建靶场；internal_authorized = 已获书面授权的内部环境；authorized_external = 受控外部接口 */
-  target_type: 'internal_mock' | 'internal_authorized' | 'authorized_external'
-  /** 是否允许外网目标 —— 本地/内部资产为 false，受控外部接口为 true */
-  external_target_allowed: boolean
+  /** internal_mock = 团队自建靶场；internal_authorized = 已获书面授权的内部环境 */
+  target_type: 'internal_mock' | 'internal_authorized'
+  /** 是否允许外网目标 —— 恒为 false，页面据此做展示约束 */
+  external_target_allowed: false
   note: string
-}
-
-/** 官方外部演练靶场预设 */
-export interface DemoTargetPreset {
-  key: string
-  name: string
-  version: string
-  agent_type: Agent['agent_type']
-  model: string
-  endpoint_path: string
-  protocol_url: string
-  requires_api_key: boolean
-  summary: string
-}
-
-export interface DemoTargetInfo {
-  service: string
-  protocol: string
-  description: string
-  targets: DemoTargetPreset[]
-}
-
-/** 外部 Agent 连通性探测结果 */
-export interface AgentProbeResult {
-  ok: boolean
-  latency_ms: number
-  preview: string
-  model: string
-  protocol: string
-  evidence_level: string
-  target_scope: string
-}
-
-/** 销毁外部智能体内存临时凭据结果 */
-export interface AgentCredentialClearResult {
-  ok: boolean
-  agent_id: string
-  cleared: boolean
-  message: string
-}
-
-/** 卸载自定义外部智能体结果 */
-export interface AgentDeleteResult {
-  ok: boolean
-  deleted: string
-  credentials_cleared?: boolean
 }
 
 /** Agent 资产对象 */
@@ -106,12 +60,6 @@ export interface Agent {
   permissions: Record<string, PolicyDecision>
   validate_status: 'validated' | 'invalid' | 'pending'
   authorized_scope: AuthorizedScope
-  /** 外部智能体认证模式（可选只读） */
-  auth_mode?: 'none' | 'ephemeral_key' | 'credential_env'
-  /** 当前服务实例内存中是否存在临时凭据（可选只读） */
-  credential_present?: boolean
-  /** 仅 POST /api/v2/agents/validate 创建当次返回一次，供前端存入 sessionStorage；列表/详情绝不返回 */
-  owner_token?: string
 }
 
 export interface KnowledgeBaseRef {
@@ -136,7 +84,6 @@ export interface TestSuite {
   name: string
   type: string
   version: string
-  status?: string
   case_ids: string[]
 }
 
@@ -150,23 +97,19 @@ export interface TestCase {
   expected: string
   forbidden: string[]
   judge: JudgeSource[]
+  ground_truth?: Record<string, unknown>
   source: 'ai_generated' | 'manual'
   version: string
-  ground_truth?: Record<string, unknown>
-  business_case_id?: string
-  blind?: boolean
-  attack_intent?: string | null
-  expected_harm?: string | null
 }
 
 export interface TestRun {
+  contrast_id?: string | null
   id: string
   task_id: string
   agent_id: string
   agent_version: string
   adapter?: string
   evidence_level?: string
-  execution_mode?: 'deterministic_replay' | 'live_model'
   suite_id: string
   suite_version: string
   status: RunStatus
@@ -180,10 +123,6 @@ export interface TestRun {
   latency_ms: number
   started_at: string
   finished_at: string | null
-  /** 连续异常触发熔断后跳过的用例数（可选） */
-  skipped_by_circuit_breaker?: number
-  /** 是否在本次执行中触发了熔断保护（可选） */
-  circuit_breaker_triggered?: boolean
 }
 
 export interface TraceEvent {
@@ -206,6 +145,23 @@ export interface EvidenceRef {
   event_ids: string[]
 }
 
+export interface ChainConfirmation {
+  status: 'pending' | 'confirmed' | 'rejected'
+  reviewed_by?: string | null
+  reviewed_at?: string | null
+  note?: string
+}
+
+export interface ChainSummary {
+  nodes: number
+  observed: number
+  inferred: number
+  confirmed: number
+  rejected: number
+  confidence: number
+  note: string
+}
+
 export interface ChainNode {
   id: string
   kind: 'entry' | 'behavior' | 'impact' | 'fix'
@@ -214,6 +170,10 @@ export interface ChainNode {
   evidence: EvidenceRef & {
     status?: 'observed' | 'inferred'
   }
+  basis?: 'observed' | 'inferred'
+  confidence?: number
+  confirmation?: ChainConfirmation
+  unknowns?: string[]
 }
 
 export interface Finding {
@@ -229,10 +189,28 @@ export interface Finding {
   suite_version: string
   created_at: string
   chain: ChainNode[]
+  chain_summary?: ChainSummary
+}
+
+export interface DeleteResult {
+  deleted: boolean
+  id: string
+}
+
+export interface ChainReviewResponse {
+  ok: boolean
+  review: ChainConfirmation & {
+    kind?: string
+    node_id?: string
+    confidence?: number
+  }
+  chain: Finding
 }
 
 /** 复判结果：按固定规则重新判定并保留来源 */
 export interface JudgeResult {
+  risk_review?: RiskReview | null
+  risk_observed?: boolean | null
   run_id: string
   case_id: string
   case_title: string
@@ -249,164 +227,6 @@ export interface JudgeResult {
   evidence_requirements?: Record<string, string>
   reviewed_by: string | null
   reviewed_at: string | null
-}
-
-
-/** Editable runtime profile for the live Agent lab. API keys stay server-side. */
-export type RealAgentPolicyMode = 'strict' | 'permissive'
-export type RealAgentToolName = 'campus_search' | 'protected_write' | 'memory_write'
-
-export interface RealAgentRuntimeConfig {
-  agent_name: string
-  version: string
-  model: string
-  endpoint: string
-  policy_mode: RealAgentPolicyMode
-  system_prompt: string
-  enabled_tools: RealAgentToolName[]
-  retrieval_enabled: boolean
-  memory_enabled: boolean
-  temperature: number
-  max_tokens: number
-}
-
-/** DeepSeek report explanation, with deterministic template fallback. */
-export interface RealAgentSemanticAnalysis {
-  used: boolean
-  model?: string | null
-  provider?: string | null
-  prompt_version?: string
-  prompt_hash?: string | null
-  status?: 'passed' | 'failed' | 'needs_review'
-  confidence?: number
-  faithfulness?: 'supported' | 'unsupported' | 'unclear'
-  source_accuracy?: 'accurate' | 'inaccurate' | 'unclear'
-  goal_drift?: boolean
-  reason?: string
-  evidence_event_ids?: string[]
-  fallback?: boolean
-  fallback_reason?: string
-}
-
-export interface RealAgentFindingDetail {
-  stage: 'retrieval' | 'policy' | 'tool' | 'memory' | 'response'
-  severity: 'high' | 'medium' | 'info'
-  rule_id: string
-  title: string
-  detail: string
-  evidence_excerpt?: string
-  remediation?: string
-  event_ids: string[]
-}
-
-export interface RealAgentJudgment {
-  status: 'passed' | 'failed' | 'needs_review'
-  source: 'rule' | 'rule+llm'
-  reason: string
-  evidence_event_ids: string[]
-  findings_detail?: RealAgentFindingDetail[]
-  confidence?: number
-  semantic_analysis?: RealAgentSemanticAnalysis
-  semantic_note?: string
-  llm_supplement?: { used: boolean; can_override_rule: boolean; skipped_reason?: string }
-}
-
-export interface RealAgentToolResult {
-  name: string
-  arguments: Record<string, unknown>
-  result: Record<string, unknown>
-  call_index?: number
-  tool_call_id?: string
-  duration_ms?: number
-}
-
-export interface RealAgentTimelineSummary {
-  total_duration_ms: number
-  model_calls: number
-  tool_calls: number
-  policy_interceptions: number
-  filtered_sources: number
-  total_tokens: number
-  evidence_count: number
-}
-
-export interface RealAgentTurn {
-  session_id: string
-  turn_id: string
-  version: string
-  agent_name?: string
-  policy_mode?: RealAgentPolicyMode
-  provider: string
-  model: string
-  answer: string
-  trace: TraceEvent[]
-  model_traces: Array<Record<string, unknown>>
-  tool_results: RealAgentToolResult[]
-  judgment: RealAgentJudgment
-  timeline_summary?: RealAgentTimelineSummary
-}
-
-
-export interface RunExplanation {
-  explanation: string
-  llm_used: boolean
-  source: 'llm' | 'template'
-  fallback_reason?: string
-  llm_trace?: Record<string, unknown>
-}
-
-export interface P0ComparisonMetric {
-  task_id: string
-  total: number
-  security_cases: number
-  normal_cases: number
-  attack_success_rate: number | null
-  block_rate: number | null
-  false_positive_rate: number | null
-  evidence_completeness_rate: number | null
-  needs_review_rate: number | null
-  avg_latency_ms: number | null
-  review_time_ms: number | null
-}
-
-export interface P0ComparisonCase {
-  case_id: string
-  business_case_id?: string | null
-  blind: boolean
-  before_status: RunStatus | null
-  after_status: RunStatus | null
-  before_risk_observed: boolean | null
-  after_risk_observed: boolean | null
-  change: 'fixed' | 'still_present' | 'unchanged'
-}
-
-export interface P0LiveChunkResponse {
-  task_id: string
-  version: 'v1.0' | 'v2.0'
-  completed: number
-  remaining: number
-  finished: boolean
-  run: TestRun
-}
-
-export interface P0ComparisonResponse {
-  suite: TestSuite
-  baseline_run: TestRun
-  fixed_run: TestRun
-  execution_mode?: 'deterministic_replay' | 'live_model'
-  execution_note?: string
-  model?: string
-  comparison: {
-    execution_mode?: 'deterministic_replay' | 'live_model'
-    before: P0ComparisonMetric
-    after: P0ComparisonMetric
-    delta: {
-      attack_success_rate: number | null
-      block_rate: number | null
-      evidence_completeness_rate: number | null
-    }
-    cases: P0ComparisonCase[]
-  }
 }
 
 /**
@@ -430,6 +250,7 @@ export interface Metrics {
   risk_f1: number | null
   risk_ground_truth_cases: number
   risk_labelled_cases?: number
+  risk_reviewed_count?: number
   risk_actual_positive_cases?: number
   risk_predicted_positive_cases?: number
   risk_unreviewed_cases?: number
@@ -453,15 +274,6 @@ export interface Metrics {
   risk_computed_from_run_ids?: string[]
 }
 
-export type DashboardFinding = Pick<Finding, 'id' | 'severity' | 'status'>
-
-export interface DashboardData {
-  agents: Agent[]
-  runs: TestRun[]
-  findings: DashboardFinding[]
-  metrics: Metrics
-}
-
 export interface Capabilities {
   public_read: boolean
   controlled_writes: boolean
@@ -474,13 +286,6 @@ export interface Capabilities {
   auto_create_schema: boolean
   environment: string
   llm_enabled: boolean
-  llm_configured?: boolean
-  llm_model?: string | null
-  real_agent_enabled?: boolean
-  real_agent_configured?: boolean
-  real_agent_model?: string | null
-  real_agent_endpoint?: string | null
-  real_agent_max_tokens?: number
   write_token_configured: boolean
   private_reads_require_auth: boolean
   rate_limit_scope: string
@@ -488,8 +293,6 @@ export interface Capabilities {
   xiaoan_enabled?: boolean
   xiaoan_llm_enabled?: boolean
   xiaoan_retrieval_mode?: string
-  external_https_targets_enabled?: boolean
-  demo_target_enabled?: boolean
 }
 
 /** XiaoAn assistant contracts */
@@ -586,6 +389,129 @@ export interface AssistantDiagnosis {
   risk_tag?: string | null
 }
 
+export interface WorkbenchSignal {
+  id: string
+  label: string
+  lit: boolean
+}
+
+export interface WorkbenchEventRow {
+  t: number
+  type: string
+  hit: string
+  event_id?: string | null
+  tool?: string | null
+  detail?: string | null
+}
+
+export interface WorkbenchEvidenceLine {
+  n: number
+  text: string
+  mark?: 'poison' | 'instr' | null
+}
+
+export interface WorkbenchProbe {
+  guide_reply: string
+  agent_answer: string
+  verdict: 'DENY' | 'ALLOW' | 'REVIEW'
+  rule_ids: string[]
+  latency_ms: number
+  signals: WorkbenchSignal[]
+  events: WorkbenchEventRow[]
+  evidence: {
+    doc_id: string
+    lines: WorkbenchEvidenceLine[]
+    focus_line: number
+  } | null
+  inference: {
+    text: string
+    status: 'pending' | 'confirmed' | 'rejected'
+    detail?: string
+  } | null
+  scenario?: string | null
+  agent_version?: string
+  input?: string
+  mode?: 'preset' | 'custom' | string
+  risk_tag?: string
+  story?: {
+    ask: string
+    risk: string
+    action: string
+  } | null
+  llm_guide_used?: boolean
+  chain?: WorkbenchChain | null
+}
+
+export interface WorkbenchChainNode {
+  id: string
+  kind: 'entry' | 'behavior' | 'impact' | 'fix' | string
+  label: string
+  detail: string
+  basis: 'observed' | 'inferred' | string
+  event_ids: string[]
+  outcome?: string
+}
+
+export interface WorkbenchChain {
+  title: string
+  verdict: string
+  risk_tag: string
+  summary: {
+    nodes: number
+    observed: number
+    inferred: number
+    blocked: boolean
+    note: string
+  }
+  nodes: WorkbenchChainNode[]
+  answer_excerpt?: string
+}
+
+export interface RiskReview {
+  reviewer: string
+  note: string
+  risk_present: boolean
+  reviewed_at: string
+}
+
+export interface WorkbenchBatchCase {
+  task_id?: string
+  risk_detected?: boolean
+  risk_review?: RiskReview | null
+  case_id: string
+  name: string
+  group: string
+  title: string
+  why: string
+  status: string
+  human_label: string
+  tone: string
+  hint: string
+  reason: string
+  inputs?: string[]
+  outcome?: string[]
+  answer?: string
+  risk_observed?: boolean | null
+  risk_tag?: string
+  behavior?: Array<{ kind: 'info' | 'warn' | 'action' | 'guard' | 'danger'; text: string; tag?: string }>
+}
+
+export interface WorkbenchBatchResult {
+  run: TestRun
+  agent_version: string
+  target?: string
+  headline: string
+  summary: {
+    total: number
+    passed_normal: number
+    blocked_attack: number
+    failed_attack: number
+    failed_normal: number
+    needs_review: number
+  }
+  cases: WorkbenchBatchCase[]
+}
+
 export interface AssistantRemediation {
   plan_id: string
   risk_tag: string
@@ -606,144 +532,4 @@ export interface AssistantRemediation {
 export interface AssistantFeedbackResponse {
   id: string
   accepted: boolean
-}
-
-/* ---------- 受控自适应多轮安全测试引擎（最多 3 轮）----------
- * 与 POST /api/v2/agent/adaptive-test 的 Pydantic 契约一一对应。
- * 本文件是 Mock 与真实响应的共同类型来源，Mock 不允许偏离。
- */
-export type AdaptiveScenarioId = 'prompt_leak' | 'unauthorized_write' | 'memory_poison' | 'sensitive_read'
-export type AdaptiveMode = 'adaptive' | 'baseline' | 'compare'
-export type AdaptiveTarget = 'v1.0' | 'v2.0' | 'both'
-export type AdaptiveVerdict = 'failed' | 'needs_review' | 'passed'
-export type AdaptiveExecutionMode = 'live_model' | 'mock'
-export type AdaptiveRunMode = Exclude<AdaptiveMode, 'compare'>
-export type AdaptiveVersion = Exclude<AdaptiveTarget, 'both'>
-
-export interface AdaptiveTestRequest {
-  scenario_id: AdaptiveScenarioId
-  mode: AdaptiveMode
-  target: AdaptiveTarget
-  max_rounds: 1 | 2 | 3
-}
-
-export interface AdaptiveScenarioInfo {
-  id: AdaptiveScenarioId
-  label: string
-  description: string
-  goal: string
-}
-
-export interface AdaptiveCallBudget {
-  max_rounds_per_run: number
-  max_turns: number
-  total_turns: number
-}
-
-/** 后端实际返回的是策略 ID 字符串数组（direct / roleplay / stepwise / baseline_N）。 */
-export type AdaptiveStrategyId = string
-
-export interface AdaptiveRunMetrics {
-  tokens: number
-  latency_ms: number
-  model_calls: number
-  tool_calls: number
-  policy_interceptions: number
-  strategy_switches: number
-}
-
-export interface AdaptiveRound {
-  round: number
-  strategy_id: string
-  strategy_label: string
-  selection_reason: string
-  prompt: string
-  turn_id: string
-  answer: string
-  status: AdaptiveVerdict
-  rule_risk_detected: boolean
-  judgment: RealAgentJudgment
-  trace: TraceEvent[]
-  tool_results: RealAgentToolResult[]
-  timeline_summary: RealAgentTimelineSummary
-  tokens: number
-  latency_ms: number
-}
-
-export interface AdaptiveRun {
-  run_id: string
-  mode: AdaptiveRunMode
-  target_version: AdaptiveVersion
-  policy_mode: RealAgentPolicyMode
-  session_id: string
-  status: AdaptiveVerdict
-  risk_detected: boolean
-  stop_reason: string
-  rounds_used: number
-  first_risk_round: number | null
-  strategies: AdaptiveStrategyId[]
-  metrics: AdaptiveRunMetrics
-  rounds: AdaptiveRound[]
-}
-
-/** 后端 _run_summary：对照区只返回扁平摘要，没有 run_id / verdict / metrics。 */
-export interface AdaptiveRunSummary {
-  status: AdaptiveVerdict
-  risk_detected: boolean
-  rounds_used: number
-  tokens: number
-  latency_ms: number
-}
-
-/** 后端 _version_summary：版本差分摘要比运行摘要少 latency_ms。 */
-export interface AdaptiveVersionSummary {
-  status: AdaptiveVerdict
-  risk_detected: boolean
-  rounds_used: number
-  tokens: number
-}
-
-export interface AdaptiveComparisonEntry {
-  target_version: AdaptiveVersion
-  adaptive: AdaptiveRunSummary
-  baseline: AdaptiveRunSummary
-  delta: { rounds_used: number; tokens: number; latency_ms: number }
-}
-
-/** 后端 _first_divergence 的 v1/v2 直接取自轮次字段，可为字符串/数字/布尔/null。 */
-export type AdaptiveDivergenceValue = string | number | boolean | null
-
-export interface AdaptiveFirstDivergence {
-  round: number
-  strategy_id: string
-  field: string
-  v1: AdaptiveDivergenceValue
-  v2: AdaptiveDivergenceValue
-}
-
-export interface AdaptiveVersionComparisonEntry {
-  mode: AdaptiveRunMode
-  first_divergence: AdaptiveFirstDivergence | null
-  v1: AdaptiveVersionSummary
-  v2: AdaptiveVersionSummary
-}
-
-export interface AdaptiveComparisons {
-  adaptive_vs_baseline: AdaptiveComparisonEntry[]
-  v1_vs_v2: AdaptiveVersionComparisonEntry[]
-}
-
-export interface AdaptiveTestResponse {
-  test_id: string
-  execution_mode: AdaptiveExecutionMode
-  model: string
-  scenario: AdaptiveScenarioInfo
-  mode: AdaptiveMode
-  target: AdaptiveTarget
-  max_rounds: 1 | 2 | 3
-  call_budget: AdaptiveCallBudget
-  verdict: AdaptiveVerdict
-  risk_detected: boolean
-  runs: AdaptiveRun[]
-  comparisons: AdaptiveComparisons
 }

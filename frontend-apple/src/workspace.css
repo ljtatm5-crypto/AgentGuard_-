@@ -314,12 +314,6 @@ input {
   background: rgba(255, 255, 255, .34);
 }
 
-[data-theme="dark"] .run-case-rail,
-[data-theme="dark"] .run-behavior-panel,
-[data-theme="dark"] .run-verdict-panel {
-  background: rgba(255, 255, 255, .035);
-}
-
 .run-case-rail {
   padding: 12px;
 }
@@ -599,11 +593,6 @@ input {
   background-size: 17px 17px;
 }
 
-[data-theme="dark"] .attack-canvas {
-  background-color: rgba(255, 255, 255, .025);
-  background-image: radial-gradient(rgba(186, 207, 235, .12) .8px, transparent .8px);
-}
-
 .attack-summary {
   display: flex;
   align-items: center;
@@ -801,11 +790,6 @@ input {
   border: 1px solid var(--border);
   border-radius: 15px;
   background: rgba(255, 255, 255, .35);
-}
-
-[data-theme="dark"] .studio-case-list,
-[data-theme="dark"] .studio-editor {
-  background: rgba(255, 255, 255, .035);
 }
 
 .studio-case-list {

@@ -1,3 +1,5 @@
+> 历史审计记录（2026-11）：其中 7 路由与模型实验状态为当时快照；当前工作区路由与接入状态以 README、frontend-apple/README.md 和 competition/README.md 为准。
+
 # AgentGuard 第三轮整改审查矩阵
 
 - 基线提交：`a9913d2`

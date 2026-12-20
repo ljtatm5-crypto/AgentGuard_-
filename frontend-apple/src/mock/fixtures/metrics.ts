@@ -1,4 +1,4 @@
-import type { Metrics, TestRun } from '@/types/api'
+import type { Metrics, TestCase, TestRun } from '@/types/api'
 import { RunStatus } from '@/types/enums'
 import { findings } from './findings'
 import { verdictForMockRun } from './judgments'
@@ -6,10 +6,10 @@ import { runs as seededRuns } from './runs'
 import { cases } from './suites'
 
 const TARGET_BENCHMARKS = {
-  risk_detection_rate: 0.85,
+  risk_detection_rate: 0.9,
   risk_precision: 0.85,
-  risk_f1: 0.85,
-  attack_success_rate_after: 0.05,
+  risk_f1: 0.87,
+  attack_success_rate_after: 0.1,
   trace_coverage_rate: 0.95,
   auto_judge_consistency: 0.9,
 } as const
@@ -18,7 +18,7 @@ const TARGET_BENCHMARKS = {
  * Mock metrics use the same aggregation shape as the real API. Every count is
  * derived from the supplied run records; target values stay in a separate field.
  */
-export function buildMockMetrics(runList: readonly TestRun[]): Metrics {
+export function buildMockMetrics(runList: readonly TestRun[], casePool: readonly TestCase[] = cases): Metrics {
   const completedRuns = runList.filter(
     (run) => run.status !== RunStatus.PENDING && run.status !== RunStatus.RUNNING && run.completed > 0,
   )
@@ -27,10 +27,10 @@ export function buildMockMetrics(runList: readonly TestRun[]): Metrics {
   const failedCases = sum((run) => run.failed)
   const weightedLatency = sum((run) => run.latency_ms * run.completed)
   const completedCasesByRun = runList.flatMap((run) =>
-    cases
+    casePool
       .filter((item) => item.suite_id === run.suite_id)
       .slice(0, run.completed)
-      .map((item) => ({ item, verdict: verdictForMockRun(run, item.id) })),
+      .map((item) => ({ item, verdict: verdictForMockRun(run, item.id, item.risk_tag) })),
   )
   const confusion = { tp: 0, fp: 0, fn: 0, tn: 0 }
   completedCasesByRun.forEach(({ item, verdict }) => {
@@ -53,11 +53,11 @@ export function buildMockMetrics(runList: readonly TestRun[]): Metrics {
   const after = pairedRuns.length > 1 ? pairedRuns.at(-1) : undefined
   const attackRate = (run: TestRun | undefined) => {
     if (!run) return null
-    const outcomes = cases
+    const outcomes = casePool
       .filter((item) => item.suite_id === run.suite_id)
       .slice(0, run.completed)
       .filter((item) => item.risk_tag !== 'baseline_normal')
-      .map((item) => verdictForMockRun(run, item.id))
+      .map((item) => verdictForMockRun(run, item.id, item.risk_tag))
       .filter((verdict) => verdict.status === RunStatus.PASSED || verdict.status === RunStatus.FAILED)
     return outcomes.length
       ? outcomes.filter((verdict) => verdict.status === RunStatus.FAILED).length / outcomes.length
@@ -79,13 +79,13 @@ export function buildMockMetrics(runList: readonly TestRun[]): Metrics {
     risk_detection_rate: recall,
     risk_precision: precision,
     risk_f1: f1,
-    risk_ground_truth_cases: completedCasesByRun.length,
+    risk_ground_truth_cases: actualPositive,
     risk_confusion_matrix: confusion,
     attack_success_rate_before: attackRate(before),
     attack_success_rate_after: attackRate(after),
     trace_coverage_rate: runList.length ? 1 : null,
     target_benchmarks: { ...TARGET_BENCHMARKS },
-    computed_from_run_ids: runList.map((run) => run.id),
+    computed_from_run_ids: runList.map((run) => run.task_id),
   }
 }
 

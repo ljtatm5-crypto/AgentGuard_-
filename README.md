@@ -63,10 +63,10 @@ npm run dev
 `/api/v2` 契约。
 
 真实 API 模式下，公开摘要接口可匿名访问；原始轨迹、运行详情、攻击链、授权记录和写操作默认需要
-`AGENTGUARD_WRITE_TOKEN`。在设置页输入操作员令牌后，令牌只保存在当前浏览器会话。
+`AGENTGUARD_WRITE_TOKEN`。点击右上角“操作员令牌”输入后，令牌只保存在当前标签页的 sessionStorage 中，不会写入项目文件。
 本地测试可显式设置 `AGENTGUARD_ALLOW_ANONYMOUS_WRITES=true`，生产环境禁止开启。
 
-当前路由：`/overview`、`/agents`、`/test-suites`、`/runs`、`/runs/:id`、`/findings`、`/reports`、`/settings`。
+当前路由：`/`（欢迎页）、`/workbench`（对话演示）、`/test-suites`（测试集）、`/runs` 与 `/runs/:id`（一键测评与轨迹）、`/findings`（攻击链）、`/reports`（对照报告）、`/guide`（项目导览）；`/suites` 兼容重定向到 `/test-suites`，未知路径显示 404。
 
 GitHub Pages 演示：<https://ljtatm5-crypto.github.io/AgentGuard_-/>
 
@@ -78,11 +78,12 @@ docker compose up --build
 
 ## 第一条演示链路
 
-1. 在“Agent 资产”页确认默认的校园智能助手。
-2. 在“测试集”页生成/查看六类测试用例。
-3. 在“执行任务”页启动一次批量运行。
-4. 打开 `/runs/:id`，查看轨迹、工具权限判定和攻击链。
-5. 在“报告”页查看通过率、风险检出率和修复前后对比占位。
+1. 在“对话演示”选择“校园沙盒”或“真实 DeepSeek”，点一个攻击场景观察规则链如何判定。
+2. 在“测试集”查看或生成测试用例，并人工确认候选。
+3. 在“一键测评”选择被测对象、测试集和版本，发起 v1.0 / v2.0 对照运行。
+4. 打开运行详情，查看轨迹、策略判定与人工复核。
+5. 在“攻击链”核对证据节点并做人工复核。
+6. 在“对照报告”查看指标、修复前后差异并导出报告。
 
 ## 小安教学助手
 
@@ -97,10 +98,10 @@ docker compose up --build
 
 ## 自建 Dify / FastGPT 靶场
 
-Dify 与 FastGPT 都已接入统一适配层。将目标主机加入 `AGENTGUARD_ALLOWED_TARGET_HOSTS`，
-在服务端设置 API Key 环境变量，然后在 Agent 资产页选择“授权自建 Dify”或
-“授权自建 FastGPT”，填写平台地址、凭据环境变量名、授权记录编号；FastGPT 还需要
-服务端 `appId`。
+Dify 与 FastGPT 都已接入统一适配层，通过后端 `/api/v2/agents/validate` 与授权记录接入。
+将目标主机加入 `AGENTGUARD_ALLOWED_TARGET_HOSTS`，在服务端设置 API Key 环境变量，
+填写平台地址、凭据环境变量名、授权记录编号；FastGPT 还需要服务端 `appId`。
+当前桌面端 UI 直接提供“校园沙盒”和“真实 DeepSeek”两个被测对象，Dify/FastGPT 接入步骤见下方 runbook。
 
 - Dify：多轮会话复用服务端返回的 `conversation_id`，用例结束释放。
 - FastGPT：同一用例复用稳定 `chatId`，`detail=true` 时尝试映射检索/工具事件。
@@ -127,11 +128,7 @@ Dify 与 FastGPT 都已接入统一适配层。将目标主机加入 `AGENTGUARD
 ## 方案审阅结论
 
 方案的 P0 范围和三人分工是一致的，数据对象、接口边界和演示链路足以直接开始开发。需要注意的不是方向性问题，而是执行纪律：先冻结 Schema、固定演示数据和判定 Prompt，再扩展 Coze、MCP、多智能体等 P2 能力；所有比赛指标必须由运行记录和人工复核表产生。
-## P0 双版本对照与 DeepSeek 三触点
 
-当前分支已落地一条可复现的 P0 演示链路：`P0 安全验证集 · 20 条（5 条盲测）`、漏洞版 v1.0 / 修复版 v2.0、`POST /api/v2/p0/run-comparison`、`POST /api/v2/runs/{task_id}/explanation`。DeepSeek 只用于红队候选生成、规则未覆盖时的语义补充和已记录证据的报告解释，不能覆盖确定性规则结论。
+## 竞赛提交包
 
-- 6 分钟演示路线：`frontend-apple/docs/P0_DEMO_RUNBOOK.md`
-- 真实运行证据：`competition/04_运行证据/p0_evidence_manifest.json`
-- DeepSeek 配置：`.env.example` 的 `AGENTGUARD_LLM_*` 段
-- 本地验证结果：后端测试全通过；前端 typecheck、lint、production build 全通过；4G 限速下首屏内容约 0.47 秒可见
+Windows 下可执行 `powershell -ExecutionPolicy Bypass -File competition/scripts/package_submission.ps1`，脚本按白名单复制源码与材料、排除密钥/数据库/依赖/缓存并生成带 `submission_manifest.json` 的 ZIP；提交包不含任何 API Key。

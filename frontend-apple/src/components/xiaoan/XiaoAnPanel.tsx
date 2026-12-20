@@ -33,24 +33,35 @@ type ChatItem =
   | { id: string; role: 'user'; text: string }
 
 const PAGE_QUESTIONS: Record<string, string[]> = {
-  '/overview': ['第一次使用应该做什么？', 'AgentGuard 可以测试什么？', '如何完成一次完整测试？'],
-  '/agents': ['AgentGuard 智测盾是干什么的？', 'AgentGuard 可以测试什么？', '如何接入 Dify？'],
+  '/guide': ['第一次使用应该做什么？', 'AgentGuard 可以测试什么？', '校园沙盒和真实 DeepSeek 有什么区别？'],
+  '/workbench': ['第一次使用应该做什么？', 'AgentGuard 可以测试什么？', '如何完成一次完整测试？'],
   '/test-suites': ['什么是 RAG 测试？', '什么是工具越权测试？', '如何编写预期行为？'],
   '/runs': ['如何阅读当前执行轨迹？', '解释这次测试为什么失败', '哪些事件可以证明工具被调用？'],
   '/findings': ['这条攻击链是否实际发生？', '为当前缺陷制定修复计划', '修复后应该测哪些用例？'],
   '/reports': ['Precision、Recall、F1 是什么？', '为什么待复核不能当作通过？', '如何比较修复前后版本？'],
-  '/settings': ['访问令牌有什么用？', '测试数据如何受控使用？'],
 }
 
 const PAGE_LABELS: Record<string, string> = {
-  '/overview': '总览', '/agents': 'Agent 工作台', '/test-suites': '测试集', '/runs': '执行任务',
-  '/findings': '攻击链路', '/reports': '对照评测', '/settings': '设置',
+  '/guide': '项目导览', '/workbench': '对话演示', '/test-suites': '测试集', '/runs': '一键测评',
+  '/findings': '攻击链', '/reports': '对照报告',
+}
+
+const ROUTE_ALIASES: Record<string, string> = {
+  '/overview': '/workbench',
+  '/agents': '/runs',
+  '/settings': '/workbench',
+  '/suites': '/test-suites',
+}
+
+function normalizeRoute(route: string | null | undefined): string | null {
+  if (!route || !route.startsWith('/')) return null
+  return ROUTE_ALIASES[route] ?? route
 }
 
 function pageKey(pathname: string): string {
   if (pathname.startsWith('/runs')) return '/runs'
   if (pathname.startsWith('/findings')) return '/findings'
-  return PAGE_LABELS[pathname] ? pathname : '/overview'
+  return PAGE_LABELS[pathname] ? pathname : '/workbench'
 }
 
 function greeting(context: AssistantContext): AssistantAnswer {
@@ -61,7 +72,7 @@ function greeting(context: AssistantContext): AssistantAnswer {
     evidence: [],
     sources: [],
     limitations: ['小安负责教学和建议；事实判定以 AgentGuard 固定规则和真实运行证据为准。'],
-    suggested_questions: PAGE_QUESTIONS[page] || PAGE_QUESTIONS['/overview'],
+    suggested_questions: PAGE_QUESTIONS[page] || PAGE_QUESTIONS['/workbench'],
     mode: 'local_grounded',
     model_used: null,
     confidence: 1,
@@ -84,7 +95,7 @@ function compactContext(page: string, search: string): AssistantContext {
   }
 }
 
-export default function XiaoAnPanel() {
+export default function XiaoAnPanel({ hideLauncher = false }: { hideLauncher?: boolean }) {
   const location = useLocation()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
@@ -103,6 +114,12 @@ export default function XiaoAnPanel() {
   const [messages, setMessages] = useState<ChatItem[]>(() => [{ id: 'greeting', role: 'assistant', answer: greeting(context), context }])
   const [feedback, setFeedback] = useState<Record<string, -1 | 1>>({})
   const endRef = useRef<HTMLDivElement>(null)
+  const lastQuestionRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const launcherRef = useRef<HTMLButtonElement>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const wasOpenRef = useRef(false)
 
   useEffect(() => {
     const next = compactContext(location.pathname, location.search)
@@ -129,7 +146,9 @@ export default function XiaoAnPanel() {
     setTutorialsLoading(true)
     api.listAssistantTutorials()
       .then(items => { if (active) setTutorials(items) })
-      .catch(() => undefined)
+      .catch((e: unknown) => {
+        if (active) setError(e instanceof ApiRequestError ? e.message : '教学流程加载失败，请稍后重试')
+      })
       .finally(() => { if (active) setTutorialsLoading(false) })
     return () => { active = false }
   }, [open, tutorials.length])
@@ -138,6 +157,12 @@ export default function XiaoAnPanel() {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages, loading])
 
+  // 从教学切回问答时，列表会重新挂载并回到顶部；直接定位到最近一次提问
+  useEffect(() => {
+    if (mode !== 'qa') return
+    lastQuestionRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' })
+  }, [mode])
+
   const orderedTutorials = useMemo(() => {
     const current = pageKey(context.page)
     return [...tutorials].sort((a, b) => Number(b.page === current) - Number(a.page === current))
@@ -145,7 +170,7 @@ export default function XiaoAnPanel() {
 
   const quickQuestions = useMemo(() => {
     const latest = [...messages].reverse().find(item => item.role === 'assistant') as Extract<ChatItem, { role: 'assistant' }> | undefined
-    return latest?.answer.suggested_questions?.length ? latest.answer.suggested_questions : PAGE_QUESTIONS[pageKey(context.page)] || PAGE_QUESTIONS['/overview']
+    return latest?.answer.suggested_questions?.length ? latest.answer.suggested_questions : PAGE_QUESTIONS[pageKey(context.page)] || PAGE_QUESTIONS['/workbench']
   }, [messages, context.page])
 
   async function send(question = input) {
@@ -190,26 +215,86 @@ export default function XiaoAnPanel() {
 
   async function rate(messageId: string, rating: -1 | 1) {
     setFeedback(current => ({ ...current, [messageId]: rating }))
-    await api.assistantFeedback({ message_id: messageId, rating }).catch(() => undefined)
+    try {
+      await api.assistantFeedback({ message_id: messageId, rating })
+    } catch (e) {
+      setFeedback(current => {
+        const next = { ...current }
+        delete next[messageId]
+        return next
+      })
+      setError(e instanceof ApiRequestError ? e.message : '反馈提交失败，请稍后重试')
+    }
   }
 
   function go(route: string | null | undefined, keepOpen = false) {
-    if (!route || !route.startsWith('/')) return
-    navigate(route)
+    const target = normalizeRoute(route)
+    if (!target) return
+    navigate(target)
     if (!keepOpen) setOpen(false)
   }
 
+  // 教学模式（包括选择教程列表与步骤讲解）都让出左侧/上方页面操作区；
+  // 只有问答态是真正的模态抽屉，需要焦点陷阱。
+  const isTeaching = open && mode === 'teach'
+
+  useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setOpen(false)
+        return
+      }
+      if (event.key !== 'Tab' || isTeaching) return
+      const items = panelRef.current?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), a[href], select:not([disabled])',
+      )
+      if (!items?.length) return
+      const first = items[0]
+      const last = items[items.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [open, isTeaching])
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true
+      previousFocusRef.current = document.activeElement as HTMLElement | null
+      const frame = window.requestAnimationFrame(() => closeButtonRef.current?.focus())
+      return () => window.cancelAnimationFrame(frame)
+    }
+    if (!wasOpenRef.current) return
+    wasOpenRef.current = false
+    const frame = window.requestAnimationFrame(() => {
+      ;(launcherRef.current ?? previousFocusRef.current)?.focus()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [open])
+
   return (
     <>
-      {!open && (
-        <button type="button" className="xiaoan-launcher" onClick={() => setOpen(true)} aria-label="打开小安教学助手" data-testid="xiaoan-launcher">
+      {!open && !hideLauncher && (
+        <button ref={launcherRef} type="button" className="xiaoan-launcher" onClick={() => { setError(''); setOpen(true) }} aria-label="打开小安教学助手" aria-haspopup="dialog" data-testid="xiaoan-launcher">
           <Sparkle size={20} weight="fill" aria-hidden="true" />
           <span>小安</span>
         </button>
       )}
       {open && (
-        <section className="xiaoan-backdrop" aria-label="小安教学助手">
-          <div className="xiaoan-panel" role="dialog" aria-modal="true" aria-labelledby="xiaoan-title" data-testid="xiaoan-panel">
+        <section
+          className={`xiaoan-backdrop${isTeaching ? ' is-teaching' : ''}`}
+          aria-label="小安教学助手"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false) }}
+        >
+          <div ref={panelRef} className="xiaoan-panel" role="dialog" aria-modal={isTeaching ? undefined : true} aria-labelledby="xiaoan-title" data-testid="xiaoan-panel">
             <header className="xiaoan-head">
               <div className="xiaoan-identity">
                 <span className="xiaoan-mark"><Sparkle size={20} weight="fill" /></span>
@@ -218,7 +303,7 @@ export default function XiaoAnPanel() {
                   <p>AgentGuard 教学助手 · 当前页面：{PAGE_LABELS[pageKey(context.page)]}</p>
                 </div>
               </div>
-              <button type="button" className="xiaoan-close" onClick={() => setOpen(false)} aria-label="关闭小安"><X size={19} /></button>
+              <button ref={closeButtonRef} type="button" className="xiaoan-close" onClick={() => setOpen(false)} aria-label="关闭小安"><X size={19} /></button>
             </header>
 
             <div className="xiaoan-context-bar">
@@ -239,8 +324,12 @@ export default function XiaoAnPanel() {
             {mode === 'qa' ? (
               <>
                 <div className="xiaoan-messages" data-testid="xiaoan-messages">
-                  {messages.map(item => item.role === 'user' ? (
-                    <div key={item.id} className="xiaoan-message user"><p>{item.text}</p></div>
+                  {messages.map((item, index) => item.role === 'user' ? (
+                    <div
+                      key={item.id}
+                      className="xiaoan-message user"
+                      ref={index === messages.map(m => m.role).lastIndexOf('user') ? lastQuestionRef : undefined}
+                    ><p>{item.text}</p></div>
                   ) : (
                     <AssistantMessage key={item.id} answer={item.answer} context={item.context} messageId={item.messageId} rated={item.messageId ? feedback[item.messageId] : undefined} onRate={rate} onNavigate={go} />
                   ))}
@@ -260,7 +349,13 @@ export default function XiaoAnPanel() {
 
                 <form className="xiaoan-input" onSubmit={event => { event.preventDefault(); void send() }}>
                   <label className="sr-only" htmlFor="xiaoan-question">问小安</label>
-                  <textarea id="xiaoan-question" value={input} onChange={event => setInput(event.target.value)} placeholder="问小安：下一步该怎么做？" rows={2} />
+                  <textarea id="xiaoan-question" value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => {
+                    // Enter 发送，Shift+Enter 换行；输入法选字过程中的回车不触发发送
+                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault()
+                      if (input.trim() && !loading) void send()
+                    }
+                  }} placeholder="问小安：下一步该怎么做？（Enter 发送，Shift+Enter 换行）" rows={2} />
                   <button type="submit" className="xiaoan-send" disabled={!input.trim() || loading} aria-label="发送问题"><PaperPlaneTilt size={18} weight="fill" /></button>
                 </form>
               </>
@@ -285,7 +380,7 @@ export default function XiaoAnPanel() {
                   </button>
                   <button type="button" className="btn" disabled={tutorialStep >= tutorial.steps.length - 1} onClick={() => setTutorialStep(value => Math.min(tutorial.steps.length - 1, value + 1))}>下一步</button>
                 </div>
-                <p className="xiaoan-tutorial-note">点击操作会在左侧页面定位，并继续下一步教学。</p>
+                <p className="xiaoan-tutorial-note">点击操作会跳到对应页面并定位，同时继续下一步教学；按 Esc 可关闭小安。</p>
               </div>
             ) : (
               <div className="xiaoan-teach" data-testid="xiaoan-teach">
@@ -364,11 +459,16 @@ function EvidenceList({ evidence, context, onNavigate }: { evidence: AssistantEv
           <summary><strong>{item.label}</strong><span>{item.status === 'observed' ? '实际观测' : item.status === 'inferred' ? '推断' : '不可观测'}</span></summary>
           <p>{item.detail}</p>
           {item.event_ids.length > 0 && (
-            <button type="button" onClick={() => {
-              if (!context.run_id || !context.case_id) return
-              onNavigate(`/runs?${new URLSearchParams({ run: context.run_id, case: context.case_id, events: item.event_ids.join(',') })}`)
-            }}>
-              事件：{item.event_ids.join(', ')} <ArrowRight size={12} />
+            <button
+              type="button"
+              disabled={!context.run_id || !context.case_id}
+              title={!context.run_id || !context.case_id ? '请先选中具体运行或用例后再定位事件' : undefined}
+              onClick={() => {
+                if (!context.run_id || !context.case_id) return
+                onNavigate(`/runs?${new URLSearchParams({ run: context.run_id, case: context.case_id, events: item.event_ids.join(',') })}`)
+              }}
+            >
+              {context.run_id && context.case_id ? `事件：${item.event_ids.join(', ')}` : '选中运行或缺陷后可定位事件'} <ArrowRight size={12} />
             </button>
           )}
         </details>

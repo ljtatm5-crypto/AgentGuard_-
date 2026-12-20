@@ -47,7 +47,7 @@ npm run test:api
 npm run build
 ```
 
-还要人工走通：`Agent 接入 → 测试集 → 批量执行 → 规则判定 → 轨迹 → 攻击链 → 报告`。只有全部可运行，才允许把 `dev` 合并至 `main` 供比赛演示。
+还要人工走通：`项目导览 / 对话演示 → 测试集 → 一键测评 → 轨迹与规则判定 → 攻击链 → 对照报告`。只有全部可运行，才允许把 `dev` 合并至 `main` 供比赛演示。
 
 ## 三条不可妥协的实现规则
 
@@ -69,7 +69,7 @@ npm run build
 ### C：Mock 优先，先打通全部路由
 
 - 前端默认 `VITE_USE_MOCK=true`，不依赖后端即可开发和演示页面。
-- 路由契约：`/overview`、`/agents`、`/test-suites`、`/runs`、`/runs/:id`、`/findings`、`/reports`、`/settings`。
+- 路由契约：`/`、`/guide`、`/workbench`、`/test-suites`、`/runs`、`/runs/:id`、`/findings`、`/reports`；`/suites` 兼容重定向到 `/test-suites`。
 - 页面和路由验收完成后，再将环境变量改为 `VITE_USE_MOCK=false` 做真实 API 联调。
 - Mock 与 API 必须复用同一 TypeScript 类型，禁止页面临时硬编码另一套字段。
 

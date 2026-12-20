@@ -119,7 +119,7 @@ def validate_assistant_provider(
         raise TargetScopeError("公网助手服务必须使用 HTTPS，禁止明文传输凭据。")
     normalized_hosts = {item.strip().lower() for item in allowed_hosts if item.strip()}
     if not normalized_hosts:
-        normalized_hosts = {host}
+        raise TargetScopeError("助手服务未配置显式主机白名单，禁止访问。")
     if host not in normalized_hosts:
         raise TargetScopeError(
             f"助手服务主机 {host} 不在显式白名单中，禁止访问。"

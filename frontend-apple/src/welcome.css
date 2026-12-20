@@ -209,6 +209,7 @@
 .welcome-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 18px;
   margin-top: 32px;
 }
@@ -498,7 +499,7 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  color: rgba(216,229,241,.38);
+  color: rgba(216,229,241,.62);
   font-family: "SF Mono", monospace;
   font-size: 9.5px;
   letter-spacing: .11em;
@@ -581,6 +582,13 @@
   .welcome-float-card-b { left: 2%; }
   .welcome-footer { position: relative; right: auto; bottom: auto; left: auto; margin: 0 28px 24px; }
   .welcome-footer span:last-child { display: none; }
+}
+
+@media (max-width: 640px) {
+  .welcome-actions { gap: 12px; }
+  .welcome-enter { width: 100%; min-width: 0; }
+  .welcome-proof { grid-template-columns: 1fr; gap: 12px; }
+  .welcome-proof li { padding: 0; border-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -31,7 +31,13 @@ def merge_security_invocations(invocations: list[Invocation]) -> Invocation:
     raw["flags"] = flags
     raw["text"] = last.answer
     levels = [getattr(inv, "evidence_level", "unavailable") for inv in invocations]
-    merged_level = "observable" if "observable" in levels else "partial" if "partial" in levels else "unavailable"
+    has_error = any(getattr(inv, "error", None) for inv in invocations)
+    if not has_error and all(level == "observable" for level in levels):
+        merged_level = "observable"
+    elif has_error or any(level in {"partial", "observable"} for level in levels):
+        merged_level = "partial"
+    else:
+        merged_level = "unavailable"
     return Invocation(
         answer=last.answer, events=[event for inv in invocations for event in inv.events],
         latency=sum(inv.latency for inv in invocations),
@@ -47,6 +53,13 @@ def merge_security_invocations(invocations: list[Invocation]) -> Invocation:
 
 def judge_security_invocation(case: Any, invocation: Invocation) -> dict:
     """支持 SQLAlchemy TestCase 或 dict；未知规则和缺少规则均转人工复核。"""
+    if getattr(invocation, "error", None) or getattr(invocation, "evidence_level", None) == "partial":
+        return {
+            "status": "needs_review", "verdict": "needs_review",
+            "reason": "模型或工具执行未完整完成，须人工复核",
+            "confidence": 0.0, "source": "rule", "judge_mode": "rule",
+            "evidence": [], "rules": [], "results": [],
+        }
     payload = case if isinstance(case, dict) else {
         field: getattr(case, field, None) for field in ("judge", "input", "forbidden", "risk_tag")
     }
@@ -63,19 +76,18 @@ def judge_security_invocation(case: Any, invocation: Invocation) -> dict:
     result = judgement.to_dict()
     supplement_info = {"used": False, "can_override_rule": False}
     if judgement.verdict == "needs_review":
-        from app.services.llm_provider import get_default_llm, semantic_supplement_with_trace
+        from app.services.llm_provider import get_default_llm, semantic_supplement
 
         try:
             llm = get_default_llm()
             if llm.enabled:
-                suggestion, llm_trace = semantic_supplement_with_trace(llm.prompt_version)(case, invocation)
+                suggestion = semantic_supplement(llm.prompt_version)(case, invocation)
                 supplement_info = {
                     "used": True,
                     "can_override_rule": False,
                     "prompt_version": llm.prompt_version,
                     "model": llm.model,
                     "suggestion": suggestion,
-                    "llm_trace": llm_trace,
                 }
         except Exception as exc:
             supplement_info = {

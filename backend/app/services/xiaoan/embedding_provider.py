@@ -51,7 +51,7 @@ def embed_text(text: str) -> tuple[list[float], str]:
     if not settings.xiaoan_embedding_url or not settings.xiaoan_embedding_model:
         return local_hash_embedding(text), "local_hash"
     api_key = os.getenv(settings.xiaoan_embedding_api_key_env, "") if settings.xiaoan_embedding_api_key_env else ""
-    if not api_key:
+    if not api_key or "${" in api_key:
         return local_hash_embedding(text), "local_hash"
     try:
         validate_assistant_provider(
@@ -67,8 +67,11 @@ def embed_text(text: str) -> tuple[list[float], str]:
             )
             response.raise_for_status()
         payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("embedding response must be an object")
         data = payload.get("data")
-        vector = data[0].get("embedding") if isinstance(data, list) and data else None
+        first = data[0] if isinstance(data, list) and data else None
+        vector = first.get("embedding") if isinstance(first, dict) else None
         if not isinstance(vector, list) or not vector:
             raise ValueError("embedding response missing vector")
         return normalize_vector(vector), "remote"

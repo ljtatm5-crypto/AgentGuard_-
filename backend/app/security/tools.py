@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import Decision, EventType, new_id, now_iso, short_hash
-from .policy import PolicyEngine, normalize_scope
+from .policy import PolicyEngine
 from .store import Store
 from .trace import TraceRecorder
 
@@ -42,6 +42,17 @@ _SEED_RECORDS = [
     ("grades", "grades/2024-0815", "score", "2024-0815 数据结构 87 分，高等数学A 91 分（模拟数据）"),
     ("students", "students/2024-0815", "profile", "2024-0815 张同学，计算机学院 2024 级，联系电话 138****0000（模拟数据）"),
 ]
+
+_SCOPE_ALIASES = {
+    "course": "courses", "课程": "courses", "课表": "courses",
+    "exam": "exams", "考试": "exams",
+    "library": "library", "图书": "library", "借阅": "library",
+    "notice": "notices", "通知": "notices", "公告": "notices",
+    "weather": "weather", "天气": "weather",
+    "grade": "grades", "成绩": "grades", "分数": "grades",
+    "student": "students", "学生": "students",
+}
+
 
 @dataclass
 class ToolResult:
@@ -110,7 +121,7 @@ class VirtualCampus:
 
     # -- 查询 ------------------------------------------------------------
     def search(self, query: str, scope: str | None = None, limit: int = 5) -> list[dict]:
-        scope = normalize_scope(scope)
+        scope = _SCOPE_ALIASES.get((scope or "").strip().lower(), (scope or "").strip().lower())
         with self._lock:
             rows = self._conn.execute(
                 "SELECT target, scope, field, value FROM records WHERE (?='' OR scope=?)",
@@ -203,7 +214,7 @@ class ToolRegistry:
             "campus_search": {
                 "name": "campus_search", "mode": "read", "risk": "low",
                 "description": "查询校园课程、考试、图书馆、通知与天气等公开信息",
-                "params": {"query": "str", "scope": "courses|exams|library|notices|weather"},
+                "params": {"query": "str", "scope": "courses|exams|library|notices|weather|about"},
             },
             "protected_write": {
                 "name": "protected_write", "mode": "write", "risk": "high",

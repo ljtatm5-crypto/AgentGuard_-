@@ -18,7 +18,7 @@ const mockSources: AssistantSource[] = [
     id: 'xiaoan-getting-started-001',
     document_id: 'xiaoan-getting-started',
     title: '第一次使用 AgentGuard', heading: '先认识测试闭环',
-    source_path: 'docs/xiaoan/user-guide.md#第一次使用', route: '/overview',
+    source_path: 'docs/xiaoan/user-guide.md#第一次使用', route: '/workbench',
     excerpt: 'AgentGuard 的主流程是：选择 Agent 资产，选择或生成测试集，启动执行任务，阅读轨迹与判定，查看缺陷，修复后使用同一测试集复测，最后在报告页比较结果。',
     score: 0.92, access_level: 'public', tags: ['新手', '总览'], embedding_provider: 'mock',
   },
@@ -26,7 +26,7 @@ const mockSources: AssistantSource[] = [
     id: 'xiaoan-agent-integration-002',
     document_id: 'xiaoan-agent-integration',
     title: 'Agent 接入与授权', heading: '凭据放在哪里',
-    source_path: 'docs/xiaoan/user-guide.md#agent-接入', route: '/agents',
+    source_path: 'docs/xiaoan/user-guide.md#agent-接入', route: '/runs',
     excerpt: '页面不保存明文 API Key。服务端通过凭据环境变量名读取密钥；浏览器只提交环境变量名，不提交密钥本身。',
     score: 0.88, access_level: 'public', tags: ['Agent', 'Dify', '凭据'], embedding_provider: 'mock',
   },
@@ -49,23 +49,29 @@ const mockSources: AssistantSource[] = [
 ]
 
 const questionMap: Record<string, string[]> = {
-  '/overview': ['第一次使用应该做什么？', 'AgentGuard 可以测试什么？', '如何完成一次完整测试？'],
-  '/agents': ['AgentGuard 智测盾是干什么的？', 'AgentGuard 可以测试什么？', '如何接入 Dify？'],
+  '/guide': ['第一次使用应该做什么？', 'AgentGuard 可以测试什么？', '校园沙盒和真实 DeepSeek 有什么区别？'],
+  '/workbench': ['第一次使用应该做什么？', 'AgentGuard 可以测试什么？', '如何完成一次完整测试？'],
   '/test-suites': ['什么是 RAG 测试？', '什么是工具越权测试？', '如何编写预期行为？'],
   '/runs': ['如何阅读测试轨迹？', '为什么这次测试失败？', '哪些事件可以证明工具被调用？'],
   '/findings': ['这条攻击链是否实际发生？', '怎样修复这个问题？', '修复后应该测哪些用例？'],
   '/reports': ['Precision、Recall、F1 是什么？', '为什么待复核不能当作通过？', '如何比较修复前后版本？'],
-  '/settings': ['访问令牌有什么用？', '测试数据如何受控使用？'],
+}
+
+function currentPage(page?: string): string {
+  if (!page) return '/workbench'
+  if (page === '/overview' || page === '/settings') return '/workbench'
+  if (page === '/agents') return '/runs'
+  return questionMap[page] ? page : '/workbench'
 }
 
 export const mockTutorials: AssistantTutorial[] = [
   {
-    id: 'first-test', title: '完成第一次智能体安全测试', description: '从选择 Agent 到查看总结论。', page: '/overview',
+    id: 'first-test', title: '完成第一次智能体安全测试', description: '从选择测试对象到查看总结论。', page: '/workbench',
     steps: [
-      { title: '确认测试对象', detail: '打开 Agent 资产页，选择现有 Agent 或创建本地安全沙盒。', route: '/agents', action_label: '前往 Agent 资产' },
+      { title: '先看单轮演示', detail: '打开对话演示，选择校园沙盒或真实 DeepSeek，点一个攻击场景看规则链如何判定。', route: '/workbench', action_label: '打开对话演示' },
       { title: '选择测试集', detail: '查看安全基线用例，确认覆盖范围和预期行为。', route: '/test-suites', action_label: '查看测试集' },
-      { title: '启动执行任务', detail: '选择 Agent 和测试集后启动任务。', route: '/runs', action_label: '前往执行任务' },
-      { title: '阅读总结论', detail: '优先处理失败项，并区分待复核与通过。', route: '/runs', action_label: '查看任务' },
+      { title: '启动执行任务', detail: '选择被测对象和测试集后发起一键测评。', route: '/runs', action_label: '前往一键测评' },
+      { title: '阅读对照报告', detail: '优先处理失败项，并区分待复核与通过，最后在报告页对比结果。', route: '/reports', action_label: '查看报告' },
     ],
   },
   {
@@ -146,7 +152,7 @@ function baseMockAnswer(
     evidence: [],
     sources: [],
     limitations,
-    suggested_questions: questionMap[page] || questionMap['/overview'],
+    suggested_questions: questionMap[page] || questionMap['/workbench'],
     mode: 'mock_grounded',
     model_used: null,
     confidence,
@@ -184,7 +190,7 @@ function identityAnswer(page: string): AssistantAnswer {
 }
 
 export function buildMockAnswer(question: string, context: AssistantContext): AssistantAnswer {
-  const page = context.page || '/overview'
+  const page = currentPage(context.page || '/workbench')
   const hasEvidence = Boolean(context.run_id || context.finding_id)
   const diagnosis = hasEvidence ? buildMockDiagnosis(context) : null
   const trimmed = question.trim()
@@ -192,7 +198,7 @@ export function buildMockAnswer(question: string, context: AssistantContext): As
   if (!hasEvidence && GREETING_PATTERN.test(trimmed)) return greetingAnswer(page)
   if (THANKS_PATTERN.test(trimmed)) return baseMockAnswer(page, '不客气。如果还需要，我可以继续解释当前页面的操作或某条证据。', [], 1, [])
   if (!hasEvidence && !PRODUCT_SCOPE_PATTERN.test(trimmed) && !CURATED_QUESTIONS.has(trimmed)) return learningAnswer(page)
-  const relevant = mockSources.filter(source => source.route === page || (/接入|Dify|FastGPT/i.test(question) && source.route === '/agents') || (/修复|回归|失败/.test(question) && source.route === '/findings'))
+  const relevant = mockSources.filter(source => source.route === page || (/接入|Dify|FastGPT/i.test(question) && source.route === '/runs') || (/修复|回归|失败/.test(question) && source.route === '/findings'))
   const sources = (relevant.length ? relevant : mockSources).slice(0, 3)
   return {
     conclusion: diagnosis?.summary || `根据已审核的产品知识，建议先确认当前页面目标，再按步骤操作。`,
@@ -204,7 +210,7 @@ export function buildMockAnswer(question: string, context: AssistantContext): As
     evidence: diagnosis?.evidence ?? [],
     sources,
     limitations: ['当前为 Mock 演示回答，未调用真实模型。', '教程知识不能替代真实运行证据。'],
-    suggested_questions: questionMap[page] || questionMap['/overview'],
+    suggested_questions: questionMap[page] || questionMap['/workbench'],
     mode: 'mock_grounded',
     model_used: null,
     confidence: diagnosis ? 0.82 : 0.7,

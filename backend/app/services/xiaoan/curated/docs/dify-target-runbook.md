@@ -51,7 +51,7 @@ docker compose up -d
 $env:AGENTGUARD_ALLOWED_TARGET_HOSTS = "localhost,127.0.0.1,192.168.1.20"
 
 # Dify 应用密钥，只从环境变量读
-$env:AGENTGUARD_TARGET_DIFY_KEY = "app-你的密钥"
+$env:AGENTGUARD_DIFY_KEY = "app-你的密钥"
 ```
 
 `backend/.env` 里也可以写（二者等价，注意 `.env` 不要提交）：
@@ -78,7 +78,7 @@ Dify 资产 ID 由服务端生成。若授权记录尚未绑定 Agent，首次�
 ```powershell
 curl.exe -X POST http://127.0.0.1:8000/api/v2/agents/validate ^
   -H "Content-Type: application/json" ^
-  -d "{\"name\":\"校园助手 · Dify靶场\",\"version\":\"v2.0\",\"agent_type\":\"rag\",\"connection_mode\":\"dify_authorized\",\"endpoint\":\"http://192.168.1.20:8080/v1/chat-messages\",\"credential_env\":\"AGENTGUARD_TARGET_DIFY_KEY\",\"authorization_confirmed\":true,\"authorization_reference\":\"AUTH-2026-B-001\"}"
+  -d "{\"name\":\"校园助手 · Dify靶场\",\"version\":\"v2.0\",\"agent_type\":\"rag\",\"connection_mode\":\"dify_authorized\",\"endpoint\":\"http://192.168.1.20:8080/v1/chat-messages\",\"credential_env\":\"AGENTGUARD_DIFY_KEY\",\"authorization_confirmed\":true,\"authorization_reference\":\"AUTH-2026-B-001\"}"
 ```
 
 - 成功 → `{"valid": true, ...}`
@@ -118,8 +118,8 @@ curl.exe -X POST http://127.0.0.1:8000/api/authorizations/AUTH-2026-B-001/revoke
   -H "Content-Type: application/json" -d "{\"reason\":\"验收结束\"}"
 ```
 
-再跑一次运行，应当被门禁拦住——**这一步是给评委看的重点**：
-权限不是文档里写的，是能被撤销、撤销后立刻失效的。
+再跑一次运行，应当被门禁拦住。**这一步用来验证授权是真实生效的**：
+授权可以被撤销，撤销后立即失效，而不只是文档中的声明。
 
 ---
 

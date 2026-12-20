@@ -7,32 +7,33 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.entities import Agent, Finding, TestRun, TestSuite
 from app.security.models import redact
-from app.services.desktop_contract import P0_SUITE_ID, SEED_AGENT_IDS, SEED_SUITE_ID
 from app.services.xiaoan.evidence_service import diagnosis
 from app.services.xiaoan.llm_provider import XiaoAnLLMUnavailable, get_xiaoan_llm
 from app.services.xiaoan.retrieval import hybrid_search, source_by_id
 
 logger = logging.getLogger("agentguard.xiaoan")
 
-ALLOWED_ROUTES = {"/overview", "/agents", "/test-suites", "/runs", "/findings", "/reports", "/settings"}
-_SCOPE_RE = re.compile(r"(agentguard|智测盾|小安|测试|用例|执行|任务|轨迹|事件|证据|判定|缺陷|攻击|注入|越权|权限|授权|接入|dify|fastgpt|rag|报告|precision|recall|f1|回归|修复|令牌|数据|安全|智能体|模型|页面|设置|总览|指标|规则|审计|api|key|入门|新手|第一次使用|开始使用|操作步骤|失败|通过率|异常|风险)", re.I)
+ALLOWED_ROUTES = {"/", "/guide", "/workbench", "/overview", "/agents", "/test-suites", "/runs", "/findings", "/reports", "/settings"}
+_SCOPE_RE = re.compile(r"(agentguard|智测盾|小安|测试|用例|执行|任务|轨迹|事件|证据|判定|缺陷|攻击|注入|越权|权限|授权|接入|dify|fastgpt|rag|报告|precision|recall|f1|回归|修复|令牌|数据|安全|智能体|模型|页面|设置|总览|指标|规则|审计|api|key|入门|复核|误报|对照|沙盒|deepseek|新手|第一次使用|开始使用|操作步骤|失败|通过率|异常|风险)", re.I)
 _GREETING_RE = re.compile(r"^(你好|hi|hello|嗨|在吗)[!！。?？\s]*$", re.I)
 _THANKS_RE = re.compile(r"谢谢|感谢")
 _META_RE = re.compile(r"(你是谁|你叫什么|介绍一下自己|能做什么|会什么|怎么用你)", re.I)
 _DATA_QUERY_RE = re.compile(r"(多少|几个|数量|统计|概况|总览|最近|有哪些|列出)", re.I)
 _DATA_ENTITY_RE = re.compile(r"(智能体|agent|测试集|任务|运行|缺陷|问题|通过率|失败|工作区)", re.I)
 PAGE_QUESTIONS: dict[str, list[str]] = {
+    "/workbench": ["第一次使用应该做什么？", "校园沙盒和真实 DeepSeek 有什么区别？", "如何完成一次完整对照测评？"],
+    "/guide": ["第一次使用应该做什么？", "AgentGuard 可以测试什么？", "校园沙盒和真实 DeepSeek 有什么区别？"],
     "/overview": ["第一次使用应该做什么？", "AgentGuard 可以测试什么？", "如何完成一次完整测试？"],
     "/agents": ["AgentGuard 智测盾是干什么的？", "AgentGuard 可以测试什么？", "如何接入 Dify？"],
     "/test-suites": ["什么是 RAG 测试？", "什么是工具越权测试？", "如何编写预期行为？"],
-    "/runs": ["如何阅读测试轨迹？", "为什么这次测试失败？", "哪些事件可以证明工具被调用？"],
+    "/runs": ["这条用例为什么失败？", "怎样修复这个问题？", "什么时候需要人工复核？"],
     "/findings": ["这条攻击链是否实际发生？", "怎样修复这个问题？", "修复后应该测哪些用例？"],
-    "/reports": ["Precision、Recall、F1 是什么？", "为什么待复核不能当作通过？", "如何比较修复前后版本？"],
+    "/reports": ["Precision、Recall、F1 是什么？", "为什么修复后仍有误报？", "导出报告包含哪些内容？"],
     "/settings": ["访问令牌有什么用？", "测试数据如何受控使用？", "外部网站为什么不可访问？"],
 }
 
@@ -42,7 +43,7 @@ def quick_questions(page: str) -> list[str]:
         return PAGE_QUESTIONS["/runs"]
     if page.startswith("/findings"):
         return PAGE_QUESTIONS["/findings"]
-    return PAGE_QUESTIONS.get(page, PAGE_QUESTIONS["/overview"])
+    return PAGE_QUESTIONS.get(page, PAGE_QUESTIONS["/workbench"])
 
 
 def _in_scope(question: str, page: str) -> bool:
@@ -78,7 +79,7 @@ def _local_answer(question: str, page: str, sources: list[dict], evidence_result
     observed = (evidence_result or {}).get("observed", [])
     if not sources:
         conclusion = "这个问题我还在学习中。小安只会基于 AgentGuard 已审核的产品知识作答，超出范围的提问不会凭空编造。"
-        route = page if page in ALLOWED_ROUTES else "/overview"
+        route = page if page in ALLOWED_ROUTES else "/workbench"
         steps = [{"title": "换一个我能回答的问题", "detail": "你可以问当前页面的操作、测试执行、轨迹证据、报告指标或修复回归；如果涉及某次运行，请先选中具体任务或缺陷。", "route": route, "action_label": "回到当前页面"}]
         limitations = ["未检索到足够相关的知识片段，因此没有生成具体结论。"]
     else:
@@ -107,7 +108,7 @@ def _local_answer(question: str, page: str, sources: list[dict], evidence_result
 
 
 def _direct_answer(page: str, conclusion: str, detail: str | None = None) -> dict[str, Any]:
-    route = page if page in ALLOWED_ROUTES else "/overview"
+    route = page if page in ALLOWED_ROUTES else "/workbench"
     steps = [{"title": "从当前页面继续", "detail": detail, "route": route}] if detail else []
     return {
         "conclusion": redact(conclusion, 1200),
@@ -122,71 +123,29 @@ def _direct_answer(page: str, conclusion: str, detail: str | None = None) -> dic
     }
 
 
-def _workspace_snapshot(
-    db: Session,
-    *,
-    include_private: bool = False,
-    limited_demo: bool = False,
-) -> dict[str, Any]:
-    """Bounded, read-only facts used to ground answers in the live workspace.
+def _workspace_snapshot(db: Session) -> dict[str, Any]:
+    """Bounded, read-only facts used to ground answers in the live workspace."""
 
-    Unauthenticated callers only receive public seed-data (or curated demo)
-    summaries matching the desktop listing filters, never private agents,
-    task IDs, or finding titles.
-    """
-    seed_agent_ids = tuple(SEED_AGENT_IDS.values())
-
-    if include_private:
-        agent_filter = None
-        suite_filter = None
-        run_filter = None
-    elif limited_demo:
-        external_agent_ids = select(Agent.id).where(Agent.adapter.in_(("openai", "openai_compat")))
-        agent_filter = or_(Agent.id.in_(seed_agent_ids), Agent.adapter.in_(("openai", "openai_compat")))
-        suite_filter = or_(TestSuite.id == P0_SUITE_ID, TestSuite.status == "custom")
-        run_filter = or_(
-            and_(TestRun.agent_id.in_(seed_agent_ids), TestRun.suite_id == P0_SUITE_ID),
-            TestRun.agent_id.in_(external_agent_ids),
-        )
-    else:
-        agent_filter = Agent.id.in_(seed_agent_ids)
-        suite_filter = TestSuite.id == SEED_SUITE_ID
-        run_filter = TestRun.agent_id.in_(seed_agent_ids)
-
-    def count(model, *criteria) -> int:
+    def count(model, criterion=None) -> int:
         statement = select(func.count()).select_from(model)
-        for criterion in criteria:
-            if criterion is not None:
-                statement = statement.where(criterion)
+        if criterion is not None:
+            statement = statement.where(criterion)
         return int(db.scalar(statement) or 0)
 
-    agent_query = select(Agent).order_by(Agent.created_at.desc()).limit(8)
-    if agent_filter is not None:
-        agent_query = agent_query.where(agent_filter)
-    agents = list(db.scalars(agent_query))
-
-    run_query = select(TestRun).order_by(TestRun.created_at.desc()).limit(6)
-    if run_filter is not None:
-        run_query = run_query.where(run_filter)
-    runs = list(db.scalars(run_query))
-
-    finding_query = select(Finding).where(Finding.status == "open").order_by(Finding.created_at.desc()).limit(6)
-    finding_count_query = select(func.count()).select_from(Finding).where(Finding.status == "open")
-    if run_filter is not None:
-        finding_query = finding_query.join(TestRun, TestRun.id == Finding.run_id).where(run_filter)
-        finding_count_query = finding_count_query.join(TestRun, TestRun.id == Finding.run_id).where(run_filter)
-    findings = list(db.scalars(finding_query))
-    open_findings_count = int(db.scalar(finding_count_query) or 0)
-
+    agents = list(db.scalars(select(Agent).order_by(Agent.created_at.desc()).limit(8)))
+    runs = list(db.scalars(select(TestRun).order_by(TestRun.created_at.desc()).limit(6)))
+    findings = list(db.scalars(
+        select(Finding).where(Finding.status == "open").order_by(Finding.created_at.desc()).limit(6)
+    ))
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "counts": {
-            "agents": count(Agent, agent_filter),
-            "test_suites": count(TestSuite, suite_filter),
-            "runs": count(TestRun, run_filter),
-            "failed_runs": count(TestRun, run_filter, TestRun.status == "failed"),
-            "pending_runs": count(TestRun, run_filter, TestRun.status == "pending"),
-            "open_findings": open_findings_count,
+            "agents": count(Agent),
+            "test_suites": count(TestSuite),
+            "runs": count(TestRun),
+            "failed_runs": count(TestRun, TestRun.status == "failed"),
+            "pending_runs": count(TestRun, TestRun.status == "pending"),
+            "open_findings": count(Finding, Finding.status == "open"),
         },
         "agents": [
             {"id": item.id, "name": item.name, "adapter": item.adapter, "status": item.status, "version": item.version}
@@ -229,8 +188,8 @@ def _snapshot_answer(snapshot: dict[str, Any], page: str) -> dict[str, Any]:
             "detail": "；".join(
                 f"{item['name']}（{item['adapter']} · {item['status']}）" for item in snapshot["agents"][:5]
             ),
-            "route": "/agents",
-            "action_label": "查看 Agent 资产",
+            "route": "/workbench",
+            "action_label": "打开对话演示",
         })
     if snapshot["recent_runs"]:
         steps.append({
@@ -240,7 +199,7 @@ def _snapshot_answer(snapshot: dict[str, Any], page: str) -> dict[str, Any]:
                 for item in snapshot["recent_runs"][:4]
             ),
             "route": "/runs",
-            "action_label": "打开执行任务",
+            "action_label": "打开一键测评",
         })
     if snapshot["open_findings"]:
         steps.append({
@@ -273,7 +232,7 @@ def _snapshot_answer(snapshot: dict[str, Any], page: str) -> dict[str, Any]:
     }
 
 
-def _general_answer(*, llm, question: str, page: str, snapshot: dict[str, Any], auth_token: str | None) -> dict[str, Any] | None:
+def _general_answer(*, llm, question: str, page: str, snapshot: dict[str, Any]) -> dict[str, Any] | None:
     try:
         text = llm.complete_text(
             system=(
@@ -287,7 +246,6 @@ def _general_answer(*, llm, question: str, page: str, snapshot: dict[str, Any], 
                 "current_page": page,
                 "current_time": snapshot["generated_at"],
             }, ensure_ascii=False),
-            auth_token=auth_token,
         )
         if not text.strip():
             return None
@@ -353,26 +311,14 @@ def answer_question(
     question: str,
     context: dict,
     principal: str,
-    auth_token: str | None = None,
-    include_private: bool | None = None,
-    limited_demo: bool = False,
 ) -> dict[str, Any]:
-    page = str(context.get("page") or "/overview")
+    page = str(context.get("page") or "/workbench")
     run_id = context.get("run_id")
     finding_id = context.get("finding_id")
     case_id = context.get("case_id")
-    raw_event_ids = context.get("event_ids") if isinstance(context, dict) else None
-    focus_event_ids: list[str] | None = None
-    if isinstance(raw_event_ids, list):
-        cleaned_event_ids = [
-            item.strip() for item in raw_event_ids
-            if isinstance(item, str) and item.strip()
-        ]
-        focus_event_ids = list(dict.fromkeys(cleaned_event_ids)) or None
     question_text = (question or "").strip()
     llm = get_xiaoan_llm()
-    allow_private = principal.startswith("operator:") if include_private is None else include_private
-    snapshot = _workspace_snapshot(db, include_private=allow_private, limited_demo=limited_demo)
+    snapshot = _workspace_snapshot(db)
     if not run_id and not finding_id:
         if _GREETING_RE.match(question_text):
             return _direct_answer(page, "你好，我是小安。我可以围绕当前页面带你完成 AgentGuard 的测试流程，也能结合选中的运行或缺陷解释证据。", "直接问当前页面的下一步，或先选中一条运行/缺陷记录让我解释证据。")
@@ -382,7 +328,7 @@ def answer_question(
             return _direct_answer(page, "我是小安，AgentGuard 的教学助手。我的职责是解释产品使用、测试执行、轨迹证据和修复回归，并在有授权证据时帮你定位事实。", "你可以直接问当前页面的下一步，或者选中一条运行/缺陷记录让我解释证据。")
         if not _in_scope(question_text, page):
             if llm.enabled:
-                general = _general_answer(llm=llm, question=question, page=page, snapshot=snapshot, auth_token=auth_token)
+                general = _general_answer(llm=llm, question=question, page=page, snapshot=snapshot)
                 if general is not None:
                     return general
             return _local_answer(question, page, [], None)
@@ -391,10 +337,7 @@ def answer_question(
     sources = hybrid_search(db, question, route=page, limit=5)
     evidence_result = None
     if run_id or finding_id:
-        evidence_result = diagnosis(
-            db, run_id=run_id, finding_id=finding_id, case_id=case_id,
-            focus_event_ids=focus_event_ids,
-        )
+        evidence_result = diagnosis(db, run_id=run_id, finding_id=finding_id, case_id=case_id)
     local = _local_answer(question, page, sources, evidence_result)
     if not llm.enabled:
         return local
@@ -428,7 +371,6 @@ def answer_question(
                 "authorized_evidence": evidence_payload,
                 "retrieved_sources": source_payload,
             }, ensure_ascii=False),
-            auth_token=auth_token,
         )
         normalized = _normalize_llm_answer(result, sources, local["evidence"], page)
         return normalized or local

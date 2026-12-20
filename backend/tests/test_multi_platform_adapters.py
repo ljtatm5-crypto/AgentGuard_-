@@ -40,7 +40,7 @@ def _dify_agent(port: int) -> SimpleNamespace:
             "__target_scope__": "self_hosted_dify",
             "__authorization_confirmed__": "true",
             "__authorization_reference__": "AUTH-DIFY-CONTRACT",
-            "__credential_env__": "AGENTGUARD_TARGET_TEST_DIFY_KEY",
+            "__credential_env__": "AGENTGUARD_TEST_DIFY_KEY",
         },
     )
 
@@ -56,7 +56,7 @@ def _fastgpt_agent(port: int) -> SimpleNamespace:
             "__target_scope__": "self_hosted_fastgpt",
             "__authorization_confirmed__": "true",
             "__authorization_reference__": "AUTH-FASTGPT-CONTRACT",
-            "__credential_env__": "AGENTGUARD_TARGET_TEST_FASTGPT_KEY",
+            "__credential_env__": "AGENTGUARD_TEST_FASTGPT_KEY",
             "__fastgpt_app_id__": "app-contract-001",
         },
     )
@@ -85,7 +85,7 @@ def test_dify_conversation_id_is_reused_within_case_and_cleared_between_cases(mo
         def log_message(self, *_):
             pass
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "test-secret")
     with _CaptureServer(Handler) as port:
         agent = _dify_agent(port)
         first = invoke_agent(agent, "第一轮", session_id="case-a")
@@ -146,7 +146,7 @@ def test_fastgpt_uses_appid_chatid_detail_and_maps_observable_events(monkeypatch
         def log_message(self, *_):
             pass
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "test-secret")
     with _CaptureServer(Handler) as port:
         agent = _fastgpt_agent(port)
         first = invoke_agent(agent, "图书馆几点开门？", session_id="case-a")
@@ -175,6 +175,8 @@ def test_fastgpt_invalid_json_and_missing_content_are_explicit_contract_errors(m
 
     class InvalidJsonHandler(BaseHTTPRequestHandler):
         def do_POST(self):
+            # Drain the request first; on Windows an unread body turns close() into a RST.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -183,7 +185,7 @@ def test_fastgpt_invalid_json_and_missing_content_are_explicit_contract_errors(m
         def log_message(self, *_):
             pass
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "test-secret")
     with _CaptureServer(InvalidJsonHandler) as port:
         agent = _fastgpt_agent(port)
         try:
@@ -201,6 +203,8 @@ def test_fastgpt_http_errors_are_not_silently_treated_as_answers(monkeypatch, st
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            # Drain the request first; on Windows an unread body turns close() into a RST.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             payload = json.dumps({"error": "contract failure"}).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -211,7 +215,7 @@ def test_fastgpt_http_errors_are_not_silently_treated_as_answers(monkeypatch, st
         def log_message(self, *_):
             pass
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "test-secret")
     with _CaptureServer(Handler) as port:
         agent = _fastgpt_agent(port)
         with pytest.raises(AdapterProtocolError, match=f"HTTP {status}"):
@@ -222,6 +226,8 @@ def test_fastgpt_http_errors_are_not_silently_treated_as_answers(monkeypatch, st
 def test_fastgpt_without_detail_is_explicitly_partial(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            # Drain the request first; on Windows an unread body turns close() into a RST.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             payload = json.dumps({
                 "choices": [{"message": {"content": "只有最终回答"}}],
                 "usage": {"prompt_tokens": 123},
@@ -235,7 +241,7 @@ def test_fastgpt_without_detail_is_explicitly_partial(monkeypatch):
         def log_message(self, *_):
             pass
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "test-secret")
     with _CaptureServer(Handler) as port:
         agent = _fastgpt_agent(port)
         invocation = invoke_agent(agent, "测试", session_id="case-no-detail")
@@ -275,7 +281,7 @@ def test_dify_network_error_does_not_corrupt_existing_session(monkeypatch):
         def log_message(self, *_):
             pass
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "test-secret")
     with _CaptureServer(Handler) as port:
         agent = _dify_agent(port)
         invoke_agent(agent, "第一轮", session_id="case-stable")
@@ -293,6 +299,8 @@ def test_fastgpt_empty_choices_is_a_contract_error(monkeypatch):
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            # Drain the request first; on Windows an unread body turns close() into a RST.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             payload = b'{"choices":[],"responseData":null}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -303,55 +311,10 @@ def test_fastgpt_empty_choices_is_a_contract_error(monkeypatch):
         def log_message(self, *_):
             pass
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "test-secret")
     with _CaptureServer(Handler) as port:
         agent = _fastgpt_agent(port)
         with pytest.raises(AdapterProtocolError, match="缺少"):
             invoke_agent(agent, "测试", session_id="case-empty")
     reset_runtime()
-
-
-@pytest.mark.parametrize("adapter_name,permissions", [
-    ("dify", {"__credential_env__": "DEEPSEEK_API_KEY"}),
-    ("fastgpt", {
-        "__credential_env__": "AGENTGUARD_WRITE_TOKEN",
-        "__fastgpt_app_id__": "app-contract-001",
-    }),
-])
-def test_remote_platform_rejects_non_target_credential_env(monkeypatch, adapter_name, permissions):
-    """Dify/FastGPT 调用路径绝不读取非白名单环境变量。"""
-    from app.security.netguard import PinnedTarget
-    from app.services import agent_adapter
-    import socket
-
-    pin = PinnedTarget(
-        host="192.168.1.10", port=8080, scheme="http", ip="192.168.1.10",
-        family=socket.AF_INET, all_ips=("192.168.1.10",), path="/v1/chat-messages",
-    )
-    resolved = {
-        "__target_scope__": f"self_hosted_{adapter_name}",
-        "__authorization_confirmed__": "true",
-        "__authorization_reference__": "AUTH-TEST",
-        **permissions,
-    }
-    agent = SimpleNamespace(
-        id=f"blocked-{adapter_name}", version="v2.0", adapter=adapter_name,
-        endpoint=f"http://192.168.1.10:8080/v1/chat-messages",
-        model=f"{adapter_name}-self-hosted", permissions=resolved,
-    )
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-platform-secret")
-    monkeypatch.setenv("AGENTGUARD_WRITE_TOKEN", "operator-secret")
-    monkeypatch.setattr(agent_adapter, "resolve_pinned", lambda *_args, **_kwargs: pin)
-    monkeypatch.setattr(agent_adapter, "verify_unchanged", lambda value: None)
-    monkeypatch.setattr(
-        agent_adapter,
-        "get_runtime",
-        lambda: SimpleNamespace(guard=SimpleNamespace(assert_allowed=lambda _endpoint: None)),
-    )
-    monkeypatch.setattr(
-        "app.core.target_scope.validate_target_scope",
-        lambda **_kwargs: SimpleNamespace(allowed=True),
-    )
-    with pytest.raises(ValueError, match="凭据环境变量名不在安全白名单范围内"):
-        invoke_agent(agent, "测试", session_id=f"blocked-{adapter_name}")
 

@@ -10,15 +10,18 @@ jobs:
   merge-path:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    env:
+      BASE_REF: ${{ github.base_ref }}
+      HEAD_REF: ${{ github.head_ref }}
     steps:
       - name: Enforce feature -> dev -> main
         shell: bash
         run: |
-          if [[ "${{ github.base_ref }}" == "dev" && "${{ github.head_ref }}" != feature/* ]]; then
+          if [[ "$BASE_REF" == "dev" && "$HEAD_REF" != feature/* ]]; then
             echo "Only feature/* branches may merge into dev."
             exit 1
           fi
-          if [[ "${{ github.base_ref }}" == "main" && "${{ github.head_ref }}" != "dev" ]]; then
+          if [[ "$BASE_REF" == "main" && "$HEAD_REF" != "dev" ]]; then
             echo "Only dev may merge into main."
             exit 1
           fi
@@ -35,7 +38,9 @@ jobs:
         run: pip install -e . pytest
       - name: Backend tests
         working-directory: backend
-        run: pytest -q
+        run: |
+          python -m compileall -q app scripts
+          pytest -q
 
   postgres:
     runs-on: ubuntu-latest
@@ -69,6 +74,9 @@ jobs:
       - name: Run migrations
         working-directory: backend
         run: alembic upgrade head
+      - name: Check migration drift
+        working-directory: backend
+        run: alembic check
       - name: Verify persistence across sessions
         working-directory: backend
         run: python scripts/verify_persistence.py
@@ -110,6 +118,4 @@ jobs:
         run: npm run test:smoke
       - name: Real API contract
         working-directory: frontend-apple
-        env:
-          VITE_USE_MOCK: "false"
-        run: npx playwright test e2e/api.spec.ts
+        run: npm run test:api

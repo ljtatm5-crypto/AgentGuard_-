@@ -1,3 +1,5 @@
+> 历史快照（2026-11-12）：以下路由、部署证据与模型接入状态为当时记录；当前路由与能力以 README、frontend-apple/README.md 和 competition/README.md 为准。
+
 # AgentGuard 传智杯冲刺进度
 
 最后更新：2026-11-12
@@ -54,7 +56,7 @@
 
 ### 阶段一：公开 API 安全整改
 
-- 代码默认仍要求 Bearer 操作员令牌；当前参赛演示部署显式开启公开写入，方便评委直接操作。
+- 代码默认仍要求 Bearer 操作员令牌；当前公开演示部署显式开启公开写入，访问者无需令牌即可直接操作；正式部署应关闭。
 - 增加请求大小限制、单实例限流、request id 与结构化审计日志。
 - 前端设置页令牌只保存到 `sessionStorage`。
 - 生产 Vercel Secret 已配置，令牌不进入 Git。
@@ -128,8 +130,8 @@
 - `PASS` 证据感知判定：工具、记忆和行为类“未发现问题”规则必须具备完整可观测证据，否则强制 `needs_review`，不得将未观测等同于安全。
 - `PASS` 不可观测结果会在运行详情中显示缺失证据类型，规则结果保留 `evidence_complete`、`unobservable_evidence` 和 `evidence_requirements`。
 - `PASS` 本地确定性模拟器显式声明 `simulated` 工具、RAG 与记忆能力；远程 Dify/FastGPT 只在响应实际返回事件时声明 `observable`。
-- `PASS` 自建 LLM、小安 LLM 与 Embedding 统一改用固定 IP 出站传输，复用 DNS 固定、连接后复验、禁止代理和禁止重定向门禁。
+- `PASS` 远程适配器（Dify / FastGPT / OpenAI 兼容）统一使用 DNS 固定与连接后复验；自建 LLM、小安 LLM 与 Embedding 使用服务端显式主机白名单、HTTPS 强制、禁止代理和禁止重定向。
 - `PASS` 测试集列表移除逐测试集用例 N+1 查询；公共摘要接口增加边缘缓存。
 - `PASS` 生产前端环境已确认 `VITE_USE_MOCK=false`，线上调用真实 FastAPI/PostgreSQL；真实 Dify/FastGPT 模型验证仍为 `BLOCKED`。
-- `PASS` 后端全量测试 161 项通过；新增 T01“工具轨迹缺失必须待复核”、未观测记忆、写入缺少策略决策、LLM 固定 IP 传输等回归测试。
+- `PASS` 后端全量测试 161 项通过；新增 T01“工具轨迹缺失必须待复核”、未观测记忆、写入缺少策略决策、助手 Provider 主机白名单与 HTTPS 等回归测试。
 - `NOT_RUN` 真实 Dify/FastGPT 端到端模型实验、80 条人工 Ground Truth 冻结、异步 Worker 与演示视频仍需外部条件。

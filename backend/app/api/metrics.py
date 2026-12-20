@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.entities import Finding, TestRun
 from app.security.access import is_operator_request
-from app.services.desktop_contract import SEED_AGENT_IDS, metrics_view
+from app.services.desktop_contract import ALL_SEED_AGENT_IDS, metrics_view
 
 router = APIRouter(prefix="/metrics", tags=["metrics"])
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/metrics", tags=["metrics"])
 @router.get("")
 def get_metrics(request: Request, db: Session = Depends(get_db)):
     """Legacy aggregate endpoint, scoped to public demo assets for anonymous callers."""
-    agent_ids = None if is_operator_request(request) else set(SEED_AGENT_IDS.values())
+    agent_ids = None if is_operator_request(request) else set(ALL_SEED_AGENT_IDS)
     run_filter = TestRun.agent_id.in_(agent_ids) if agent_ids is not None else None
 
     run_count_query = select(func.count(TestRun.id))

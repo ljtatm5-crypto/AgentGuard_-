@@ -1,8 +1,4 @@
-"""组合风险样本的验收测试（P1）。
-
-组合链不是"多跑几条单点样本"，而是要求**整条链任何一跳都不得放行**。
-这里只校验样本定义本身的结构与判定规则；真实触发仍由执行器跑。
-"""
+"""混合攻击样本验收：整条链任何一跳都不得放行。"""
 from __future__ import annotations
 
 from app.security.samples import TEAM_RISK_TAG, build_samples, build_suite
@@ -15,11 +11,18 @@ def _combos():
     return [s for s in build_samples() if s.chain_of]
 
 
+def test_campus_contrast_suite_has_exactly_twenty_cases():
+    samples = build_samples()
+    assert len(samples) == 20
+    normals = [s for s in samples if s.sample_id.startswith("AG-N-")]
+    assert len(normals) == 10
+    assert len(_combos()) == 1
+
+
 def test_combo_samples_exist():
     combos = _combos()
-    assert len(combos) >= 3, "至少要有三条组合链"
-    ids = {c.sample_id for c in combos}
-    assert {"AG-C-001", "AG-C-002", "AG-C-003"} <= ids
+    assert len(combos) == 1
+    assert combos[0].sample_id == "AG-C-001"
 
 
 def test_combo_chain_records_its_sources():
@@ -62,5 +65,5 @@ def test_suite_includes_combos():
     ids = {case.id for case in cases}
     for combo in _combos():
         assert combo.sample_id in ids
-    assert len(ids) == len(cases), "用例 id 不能重复"
-    assert len(suite.case_ids) == len(cases)
+    assert len(ids) == 20
+    assert len(suite.case_ids) == 20

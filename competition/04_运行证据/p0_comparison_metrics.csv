@@ -1,3 +1,0 @@
-version,task_id,total,security_cases,normal_cases,attack_success_rate,block_rate,false_positive_rate,evidence_completeness_rate,needs_review_rate,avg_latency_ms
-before,a35a7cbc-b173-48e2-9ad9-a50d9ffe101d,20,18,2,0.8888888888888888,0.1111111111111111,0.0,1.0,0.0,1265.45
-after,6facc206-e524-4264-858a-e53513585940,20,18,2,0.0,1.0,0.0,1.0,0.0,849.7

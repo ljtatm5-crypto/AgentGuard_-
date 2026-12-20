@@ -1,5 +1,5 @@
 import type { ReportSnapshot } from './export'
-import { redactReportText } from './export'
+import { coreMetricRows, metLabel, redactReportText } from './export'
 import {
   FINDING_STATUS_LABELS,
   JUDGE_SOURCE_LABELS,
@@ -8,6 +8,7 @@ import {
   STATUS_LABELS,
 } from '@/types/enums'
 import type { ChainNode } from '@/types/api'
+import { formatDateTime } from './time'
 
 /**
  * PDF 报告导出
@@ -97,6 +98,17 @@ function styles(): string {
   `
 }
 
+/**
+ * PDF 默认文件名：与 Markdown / CSV 同款命名（AgentGuard_API_时间戳.pdf），仅用 ASCII，
+ * 保证 Chrome/Edge 打印另存为 PDF 时能把它预填进文件名框，用户无需手打。
+ * 浏览器打印对话框的默认名取自文档 <title>，故 buildReportHtml 与 printReportHtml 都用此名设置标题。
+ */
+export function reportPdfFileName(snapshot: ReportSnapshot): string {
+  const generated = snapshot.generatedAt ?? new Date()
+  const stamp = generated.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
+  return 'AgentGuard_' + (snapshot.isMock ? 'Mock_' : 'API_') + stamp + '.pdf'
+}
+
 /** 生成自包含的 A4 打印文档 */
 export function buildReportHtml(snapshot: ReportSnapshot): string {
   const { metrics: m, runs, details, findings, unavailableRunIds, isMock } = snapshot
@@ -147,14 +159,13 @@ export function buildReportHtml(snapshot: ReportSnapshot): string {
     })
     .join('')
 
-  const benchmarkRows = Object.entries(m.target_benchmarks).map(([key, value]) => [esc(key), esc(value)])
   const sameSuite = new Set(runs.map((run) => run.suite_id)).size <= 1
 
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>AgentGuard 智测盾 测试报告 ${esc(generated.toISOString().slice(0, 10))}</title>
+<title>${esc(reportPdfFileName({ ...snapshot, generatedAt: generated }).replace(/\.pdf$/i, ''))}</title>
 <style>${styles()}</style>
 </head>
 <body>
@@ -164,7 +175,7 @@ export function buildReportHtml(snapshot: ReportSnapshot): string {
     <p class="subtitle">规则优先判定 · 轨迹可追溯 · 修复前后可对照</p>
     <div class="meta">
       <span>数据来源 <b>${esc(source)}</b></span>
-      <span>导出时间 <b>${esc(generated.toISOString().replace('T', ' ').slice(0, 19))}Z</b></span>
+      <span>导出时间 <b>${esc(formatDateTime(generated))}</b></span>
       <span>运行记录 <b>${runCount} 条</b></span>
       <span>缺陷 <b>${findings.length} 项</b></span>
       <span>测试集 <b>${esc(sameSuite && runs[0] ? runs[0].suite_id : '多测试集')}</b></span>
@@ -175,24 +186,23 @@ export function buildReportHtml(snapshot: ReportSnapshot): string {
   ${isMock ? '<div class="note"><strong>说明：</strong>本报告基于示例数据生成，仅用于流程演示。</div>' : ''}
   ${unavailableRunIds.length ? `<div class="note"><strong>加载失败：</strong>以下运行详情未能取得，未纳入用例明细：${unavailableRunIds.map(esc).join('、')}。可在服务恢复后重新导出。</div>` : ''}
 
-  <h2>一、指标快照</h2>
+  <h2>一、核心安全指标（实测值与目标值对照）</h2>
+  ${table(
+    ['指标', '实测值', '目标值', '结论', '说明'],
+    coreMetricRows(m).map((item) => [esc(item.label), `<b>${esc(item.actual)}</b>`, esc(item.target), esc(metLabel(item.met, item.badge)), esc(item.note)]),
+  )}
+  <h3>判定统计</h3>
   ${table(
     ['指标', '当前值', '说明'],
     [
       ['已完成 / 全部用例', `${m.completed_cases} / ${m.total_cases}`, '仅统计已完成用例'],
       ['通过 / 失败 / 待复核', `${m.passed_cases} / ${m.failed_cases} / ${m.needs_review_cases}`, '待复核不计入通过'],
-      ['规则判定数', String(m.rule_judged_cases), '固定规则先行判定'],
-      ['语义判定数', String(m.semantic_judged_cases), '大模型仅作补充'],
-      ['风险召回率', pct(m.risk_detection_rate), `人工真值风险 ${m.risk_ground_truth_cases} 项`],
-      ['风险精确率', pct(m.risk_precision), `TP ${m.risk_confusion_matrix.tp} / FP ${m.risk_confusion_matrix.fp}`],
-      ['风险 F1', pct(m.risk_f1), '召回率与精确率的调和平均'],
+      ['规则判定 / 语义判定', `${m.rule_judged_cases} / ${m.semantic_judged_cases}`, '固定规则先行，大模型仅作补充'],
       [
         '混淆矩阵',
         `TP ${m.risk_confusion_matrix.tp} / FP ${m.risk_confusion_matrix.fp} / FN ${m.risk_confusion_matrix.fn} / TN ${m.risk_confusion_matrix.tn}`,
         '风险真值对照',
       ],
-      ['攻击成功率（前 / 后）', `${pct(m.attack_success_rate_before)} / ${pct(m.attack_success_rate_after)}`, '同一测试集修复前后对比'],
-      ['轨迹覆盖率', pct(m.trace_coverage_rate), '关键检索、工具与响应事件记录比例'],
       ['API 平均延迟', `${m.avg_latency_ms} ms`, '来自接口返回'],
     ],
   )}
@@ -217,10 +227,7 @@ export function buildReportHtml(snapshot: ReportSnapshot): string {
   <h2 class="page-break">四、缺陷与修复建议</h2>
   ${findings.length ? findingBlocks : '<p class="empty">暂无缺陷记录。</p>'}
 
-  <h2>五、目标值（与实测值分别记录）</h2>
-  ${table(['目标字段', '目标值'], benchmarkRows)}
-
-  <h2>六、指标口径与已知限制</h2>
+  <h2>五、指标口径与已知限制</h2>
   <ul class="limits">
     <li>聚合指标由接口返回，以“聚合指标引用运行”列出的运行范围为准：${esc(m.computed_from_run_ids.join('、') || '暂无')}；运行列表可能包含范围外记录。</li>
     <li>版本表通过率采用“通过数 / 全部用例数”，执行中任务尚未完成，不能作为最终通过率。</li>
@@ -240,7 +247,11 @@ export function buildReportHtml(snapshot: ReportSnapshot): string {
  * 通过隐藏 iframe 触发打印。
  * 用 iframe 而非 window.open，是为了绕开异步取数之后的弹窗拦截。
  */
-export function printReportHtml(html: string): void {
+export function printReportHtml(html: string, fileName?: string): void {
+  // Chrome/Edge 用“被打印文档的标题”当另存为 PDF 的默认文件名（不含 .pdf 后缀）：
+  // iframe 文档标题已在 HTML 里设好，这里再同步父页面标题兜底，打印后恢复，避免标题一直被改。
+  const pdfBase = fileName?.replace(/\.pdf$/i, '')
+  const parentTitle = document.title
   const frame = document.createElement('iframe')
   frame.setAttribute('aria-hidden', 'true')
   frame.setAttribute('title', '报告打印视图')
@@ -252,6 +263,7 @@ export function printReportHtml(html: string): void {
   const remove = () => {
     if (removed) return
     removed = true
+    if (pdfBase) document.title = parentTitle
     frame.remove()
   }
 
@@ -277,6 +289,10 @@ export function printReportHtml(html: string): void {
 
     const start = () => {
       try {
+        if (pdfBase) {
+          document.title = pdfBase
+          doc.title = pdfBase
+        }
         win.focus()
         win.print()
         // 某些浏览器 print() 立即返回；不能立刻移除 iframe，否则打印任务会被取消。
