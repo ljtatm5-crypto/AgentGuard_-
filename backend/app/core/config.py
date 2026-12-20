@@ -1,11 +1,58 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
+from pydantic import ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Load local .env values before model providers read named credential env vars.
-load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+_REPO_ROOT = _BACKEND_DIR.parent
+
+
+def _is_project_env_key(key: str) -> bool:
+    """Only load AgentGuard's own namespace from local .env files."""
+    return str(key).startswith("AGENTGUARD_")
+
+
+# Load local defaults once, in a single order: backend/.env wins over repo/.env.
+# Only non-empty, project-scoped (AGENTGUARD_*) values are imported, so a stray
+# DEEPSEEK_API_KEY / VERCEL_OIDC_TOKEN from another tool never enters this
+# process. An explicitly exported process environment still wins.
+def _load_local_env_files() -> None:
+    values: dict[str, str] = {}
+    for path in (_REPO_ROOT / ".env", _BACKEND_DIR / ".env"):
+        if not path.exists():
+            continue
+        try:
+            parsed = dotenv_values(path, interpolate=False)
+        except OSError:
+            continue
+        for key, value in parsed.items():
+            if not _is_project_env_key(str(key)):
+                continue
+            text = str(value or "").strip()
+            # Do not expand or forward unresolved references such as ${DEEPSEEK_API_KEY};
+            # dotenv interpolation is disabled so another tool's secret cannot be pulled in.
+            if text and "${" not in text and "$(" not in text:
+                values[str(key)] = text
+    for key, value in values.items():
+        os.environ.setdefault(key, value)
+
+
+_load_local_env_files()
+
+# Exact credential variable allowlists per assistant provider. Requiring an
+# AGENTGUARD_ prefix alone would still let a misconfiguration point the model
+# at AGENTGUARD_WRITE_TOKEN or AGENTGUARD_DATABASE_URL.
+API_KEY_ENV_ALLOWLIST: dict[str, frozenset[str]] = {
+    "llm_api_key_env": frozenset({"AGENTGUARD_DEEPSEEK_API_KEY"}),
+    "xiaoan_llm_api_key_env": frozenset({
+        "AGENTGUARD_DEEPSEEK_API_KEY",
+        "AGENTGUARD_XIAOAN_LLM_KEY",
+    }),
+    "xiaoan_embedding_api_key_env": frozenset({"AGENTGUARD_XIAOAN_EMBEDDING_KEY"}),
+}
 
 
 class Settings(BaseSettings):
@@ -19,20 +66,9 @@ class Settings(BaseSettings):
     llm_chat_url: str = ""
     llm_model: str = ""
     llm_api_key_env: str = ""
-    llm_allowed_hosts: str = "api.deepseek.com"
-    llm_timeout_seconds: float = 60.0
-    llm_max_tokens: int = 1800
-    llm_temperature: float = 0.0
+    # Explicit allowlist for the judge/generation model (not a tested Agent target).
+    llm_allowed_hosts: str = ""
     llm_prompt_version: str = "judge-v1"
-    real_agent_enabled: bool = False
-    real_agent_max_tokens: int = 700
-    semantic_judge_enabled: bool = True
-    # Hybrid external target policy: public OpenAI-compatible targets require
-    # HTTPS plus denylist/SSRF checks, while local loopback targets and the
-    # built-in demo target remain available for self-hosted demos.
-    allow_external_https_targets: bool = True
-    demo_target_enabled: bool = True
-    external_target_max_response_bytes: int = 1_048_576
     # Public reads stay available, while every mutating request is denied by
     # default unless an operator token is supplied. Local test/demo runs can
     # opt into anonymous writes explicitly.
@@ -41,8 +77,8 @@ class Settings(BaseSettings):
     write_rate_limit_per_minute: int = 30
     max_request_bytes: int = 1_048_576
     max_cases_per_run: int = 40
-    # One production commit per run avoids six Neon round-trips for a 26-case
-    # suite; pending rows are still persisted before execution starts.
+    # Campus runs commit in batches; DeepSeek runs commit one case at a time
+    # inside desktop.py. Pending rows are still persisted before execution.
     run_batch_size: int = 40
     remote_request_timeout_seconds: float = 30.0
     audit_log_enabled: bool = True
@@ -68,10 +104,22 @@ class Settings(BaseSettings):
     xiaoan_knowledge_version: str = "2026.11-p0"
 
     model_config = SettingsConfigDict(
-        env_file=".env",
         env_prefix="AGENTGUARD_",
         extra="ignore",
     )
+
+    @field_validator("llm_api_key_env", "xiaoan_llm_api_key_env", "xiaoan_embedding_api_key_env")
+    @classmethod
+    def _validate_project_key_env(cls, value: str, info: ValidationInfo) -> str:
+        normalized = (value or "").strip()
+        if not normalized:
+            return normalized
+        allowed = API_KEY_ENV_ALLOWLIST.get(str(info.field_name), frozenset())
+        if normalized not in allowed:
+            raise ValueError(
+                f"{info.field_name} 只允许使用专用项目密钥变量：{', '.join(sorted(allowed))}"
+            )
+        return normalized
 
     @property
     def cors_origin_list(self) -> list[str]:

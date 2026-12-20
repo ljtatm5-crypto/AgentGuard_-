@@ -20,15 +20,15 @@
 
 ```env
 AGENTGUARD_ALLOWED_TARGET_HOSTS=localhost,127.0.0.1
-DIFY_AGENT_API_KEY=<server-side-env-name-value>
+AGENTGUARD_DIFY_KEY=<server-side-secret-value>
 ```
 
-在 Agent 资产页填写：
+通过后端 `POST /api/v2/agents/validate` 登记（当前桌面端不单独提供 Agent 资产页）；请求体包含：
 
-- 连接方式：授权自建 Dify
-- Dify Chat Messages 完整地址
-- 凭据环境变量名：`DIFY_AGENT_API_KEY`
-- 服务端登记的授权编号
+- `endpoint`：Dify Chat Messages 完整地址
+- `credential_env`：凭据环境变量名（推荐 `AGENTGUARD_DIFY_KEY`，会被本地 `.env` 加载；其他名称必须由服务进程环境显式导出）
+- `authorization_reference`：服务端登记的授权编号
+- 目标主机必须同时加入 `AGENTGUARD_ALLOWED_TARGET_HOSTS` 白名单
 
 授权记录必须绑定主机、端口、作用域和 Agent。
 

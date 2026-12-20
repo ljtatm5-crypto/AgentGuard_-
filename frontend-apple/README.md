@@ -64,7 +64,7 @@ src/
 │  ├─ handlers.ts       /api/v2 全部接口的 Mock 实现
 │  └─ fixtures/         六类 P0 用例、轨迹事件、Finding 与攻击链
 ├─ components/          四态容器 AsyncBoundary、标签组件、动效壳
-├─ pages/               8 条路由（含 404）
+├─ pages/               5 个工作区页面 + 欢迎/导览/404
 ├─ hooks/useAsync.ts    统一取数与重试
 ├─ utils/
 │  ├─ export.ts         Markdown / CSV 构建与脱敏
@@ -89,15 +89,14 @@ src/
 
 每条 Finding 的证据都可回指 `run_id + case_id + event_ids`。
 
-Agent 资产页支持从客户界面接入对话型、RAG、工具调用和工作流智能体。当前版本先接入
-本地安全沙盒完成连接测试，自建 Dify 和内部授权环境仍要求服务端网关与授权记录。
+当前工作区采用五页结构：对话演示（`/workbench`）、测试集（`/test-suites`）、一键测评（`/runs`）、对照报告（`/reports`）、攻击链（`/findings`），另有项目导览（`/guide`）、欢迎页和 404 兜底。
+对话演示与一键测评直接提供“校园沙盒”和“真实 DeepSeek”两个被测对象；Dify / FastGPT 通过后端 `/api/v2/agents` 授权接口接入，当前前端不单独提供 Agent 资产页。
 
 测试集页面支持固定规则模板生成，也支持在 API 模式下调用自建模型生成候选。AI 候选
 必须经人工确认后保存；Mock 模式会明确标注候选未调用真实模型。
 
-核心工作区包括紧凑 Agent 资产目录、逐条可编辑的测试工作室、三栏执行轨迹、事件级
-攻击链节点图和逐用例修复差异。实时任务队列属于后续生产化范围，详见
-`docs/workspace-redesign.md`。
+核心工作区包括对话演示、逐条可编辑的测试工作室、一键测评与三栏执行轨迹、事件级
+攻击链节点人工复核和逐用例修复差异。实时任务队列属于后续生产化范围。
 
 本轮补齐的 P1/P2 项：PDF 报告（A4 打印）、真实 404 页面、轨迹按类型/关键词/异常
 筛选与分批渲染、移动端与深色外观的全路由回归。
@@ -124,9 +123,9 @@ npm run test:smoke
 npm run test:api             # 启动本地 FastAPI，验证 /api/v2 真实契约
 ```
 
-覆盖：8 条契约路由可访问、导航切换、四态不卡在 loading/error、授权范围标注、攻击链证据跳转与真实 API 权限展示。
+覆盖：当前工作区路由可访问、导航切换、四态不卡在 loading/error、攻击链证据与人工复核、手工用例与一键对照报告闭环、真实 API 契约。
 
-另有 `npm run test:screenshots` 可重新生成 `docs/screenshots/` 下的桌面与移动端演示截图。
+另有 `npm run test:screenshots` 可重新生成 `docs/screenshots/current/` 下当前 8 个页面路径的桌面与移动端截图。
 
 ### 本轮新增的回归
 
@@ -135,7 +134,7 @@ npm run test:api             # 启动本地 FastAPI，验证 /api/v2 真实契�
 | 404 与路由兜底 | `e2e/c-completion.spec.ts` | 非法路径展示 404、深层链接不被劫持、`/suites` 兼容重定向 |
 | 轨迹筛选 | 同上 | 类型筛选、关键词搜索、仅看异常、空结果出口 |
 | 报告导出 | 同上 | PDF 入口可用，且点击后生成含指标/限制/数据来源的 A4 文档 |
-| 移动端与深色外观 | `e2e/responsive.spec.ts` | 390×844 下 8 条路由 × 浅色/深色均无横向溢出 |
+| 移动端与响应式 | `e2e/responsive.spec.ts` | 390×844 下 `/guide`、`/workbench`、`/test-suites`、`/runs`、`/runs/run-001`、`/findings`、`/reports` 无横向溢出 |
 
 另有两个不依赖浏览器的逻辑校验：
 
@@ -144,8 +143,7 @@ npm run check:mock    # Mock 数据证据链完整性
 npm run check:trace   # 轨迹视图：520 条事件下的截断、深链聚焦与筛选组合
 ```
 
-建议把这两条也加进 CI 的静态门禁（`.github/workflows/ci.yml` 的
-`Static and mock gates` 步骤，加一行 `npm run check:trace`）。
+这两条已纳入 CI 的 `Static and mock gates` 步骤。
 
 ---
 

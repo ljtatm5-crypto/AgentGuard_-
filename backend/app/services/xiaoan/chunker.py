@@ -71,7 +71,7 @@ def chunk_document(document: dict) -> list[KnowledgeChunk]:
                 heading=heading,
                 content=part,
                 source_path=document["source_path"],
-                route=document.get("route", "/overview"),
+                route=document.get("route", "/workbench"),
                 tags=list(document.get("tags", [])),
                 access_level=document.get("access_level", "public"),
                 content_hash=digest,

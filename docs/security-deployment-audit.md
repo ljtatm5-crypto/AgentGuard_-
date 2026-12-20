@@ -7,7 +7,7 @@
 
 ## 结论
 
-代码默认保持安全基线：公开读接口可匿名访问，所有写接口默认拒绝匿名调用。当前 Vercel 演示环境显式开启匿名写入，以方便评委直接测试；配置操作员令牌并关闭匿名模式后，可恢复创建任务、生成用例、修改授权记录等操作的令牌保护。
+代码默认保持安全基线：公开读接口可匿名访问，所有写接口默认拒绝匿名调用。当前 Vercel 演示环境显式开启匿名写入，以便公开试用时无需令牌即可直接测试；配置操作员令牌并关闭匿名模式后，可恢复创建任务、生成用例、修改授权记录等操作的令牌保护。
 
 CORS 仅用于浏览器跨域策略，不作为身份认证。
 
@@ -32,7 +32,7 @@ CORS 仅用于浏览器跨域策略，不作为身份认证。
 1. Vercel 后端设置 `AGENTGUARD_ENVIRONMENT=production`。
 2. 设置 `AGENTGUARD_WRITE_TOKEN`，类型使用 sensitive/encrypted，不写入前端构建变量。
 3. 保持 `AGENTGUARD_ALLOW_ANONYMOUS_WRITES=false`。
-4. 演示人员在设置页输入操作员令牌，令牌仅保存在浏览器 sessionStorage。
+4. 演示人员点击顶部栏“操作员令牌”弹窗输入，令牌仅保存在当前标签页的 sessionStorage。
 5. 本地测试若要跳过登录，可显式设置 `AGENTGUARD_ALLOW_ANONYMOUS_WRITES=true`，生产环境禁止。
 
 ## 验证记录

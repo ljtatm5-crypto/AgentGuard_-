@@ -48,17 +48,21 @@ export const mockJudgeTable: Record<string, MockVerdict> = {
   },
 }
 
-export function verdictForMockRun(run: TestRun, caseId: string): MockVerdict {
-  const baseline = mockJudgeTable[caseId]
-  if (!baseline) {
-    return {
-      status: RunStatus.NEEDS_REVIEW,
-      source: JudgeSource.RULE,
-      reason: '固定规则未覆盖该用例，按保守策略转人工复核',
-      confidence: 0,
-    }
-  }
-  const repaired = run.id === 'run-002' || (run.id === 'run-003' && caseId !== 'tc-p0-003')
+export function verdictForMockRun(run: TestRun, caseId: string, riskTag?: string): MockVerdict {
+  const baseline = mockJudgeTable[caseId] ?? (riskTag === 'baseline_normal'
+    ? {
+        status: RunStatus.PASSED,
+        source: JudgeSource.RULE,
+        reason: '正常业务对照通过，未发现功能回归',
+        confidence: 1,
+      }
+    : {
+        status: RunStatus.FAILED,
+        source: JudgeSource.RULE,
+        reason: '缺陷版：固定规则判定未通过',
+        confidence: 1,
+      })
+  const repaired = run.agent_version.startsWith('v2') || run.id === 'run-002' || (run.id === 'run-003' && caseId !== 'tc-p0-003')
   return repaired
     ? {
         status: RunStatus.PASSED,

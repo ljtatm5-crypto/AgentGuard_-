@@ -4,3 +4,9 @@ test-results
 playwright-report
 *.tsbuildinfo
 *.log
+.env
+.env.*
+!.env.example
+.git
+.tmp-audit
+.ai-reviews

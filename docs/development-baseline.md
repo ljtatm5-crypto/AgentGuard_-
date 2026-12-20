@@ -10,13 +10,14 @@
 
 | 路由 | 页面 | Mock 数据对象 |
 |---|---|---|
-| `/overview` | 验证控制台 | Metrics、TestRun、Finding |
-| `/agents` | Agent 资产与授权 | Agent |
+| `/` / `/welcome` | 欢迎页与项目入口 | Metrics、TestRun |
+| `/guide` | 项目导览（规则链演示） | 固定演示数据 |
+| `/workbench` | 对话演示（校园沙盒 / 真实 DeepSeek） | Agent、WorkbenchProbe |
 | `/test-suites` | 测试集与固定规则 | TestSuite、TestCase |
-| `/runs` | 批量执行列表 | TestRun |
-| `/runs/:id` | 运行判定与轨迹 | TestRun、TraceEvent |
-| `/findings` | 缺陷与攻击链 | Finding |
-| `/reports` | 效果验证与回归 | Metrics |
-| `/settings` | 团队约束与联调模式 | 环境配置 |
+| `/runs` / `/runs/:id` | 一键测评、运行判定与轨迹 | TestRun、TraceEvent |
+| `/findings` | 缺陷与攻击链人工复核 | Finding |
+| `/reports` | 对照报告与回归 | Metrics |
+
+`/suites` 兼容重定向到 `/test-suites`，未知路径显示 404。原独立的 `/overview`、`/agents`、`/settings` 页面已合并到上述工作区；后端 `/api/v2/agents` 资产与授权接口仍保留。
 
 Mock 指标仅用于页面联调，不能写成比赛实测效果。比赛报告中的通过率、风险检出率、延迟和修复效果，必须由自建/授权靶场的真实运行记录与人工复核表产生。

@@ -39,6 +39,8 @@ cd ../frontend-apple
 npm run typecheck
 npm run lint
 npm run build
+npm run check:mock
+npm run check:trace
 npm run test:smoke
 npm run test:api
 ```

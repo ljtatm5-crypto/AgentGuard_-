@@ -76,5 +76,5 @@ VITE_API_BASE=       # 可选；留空时使用 Vite /api 代理
 ## 四、Mock 不做的事
 
 - 不模拟业务规则判定逻辑（那是 A 的 `POST /api/v2/runs/{id}/judge` 的职责）
-- 不模拟外部 Agent 调用（那是 B 的适配器职责）
+- 不模拟真实 Agent 调用（那是 B 的适配器职责）
 - 不在前端硬编码任何字段兜底（发现字段缺失 → 建 issue 通知生产者）

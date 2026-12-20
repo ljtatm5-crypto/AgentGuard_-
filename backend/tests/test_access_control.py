@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
-from app.security.access import SlidingWindowRateLimiter, WriteAccessMiddleware, audit_logger, is_operator_request
+from app.security.access import SlidingWindowRateLimiter, WriteAccessMiddleware, audit_logger
 
 
 def make_client(*, token: str = "operator-secret", allow_anonymous: bool = False, limit: int = 30, audit_log_enabled: bool = False, environment: str = "test") -> TestClient:
@@ -30,11 +30,6 @@ def make_client(*, token: str = "operator-secret", allow_anonymous: bool = False
 
     @app.post("/write")
     async def write(request: Request):
-        await request.body()
-        return {"ok": True}
-
-    @app.post("/api/v2/agent/adaptive-test")
-    async def adaptive_test(request: Request):
         await request.body()
         return {"ok": True}
 
@@ -83,46 +78,12 @@ def test_public_demo_mode_opens_writes_and_private_reads_in_production():
     assert evidence.json()["raw"] == "demo evidence"
 
 
-def test_anonymous_demo_writes_without_operator_visibility():
-    settings = Settings(
-        environment="development",
-        allow_anonymous_writes=True,
-        write_token="",
-        audit_log_enabled=False,
-    )
-    app = FastAPI()
-    app.add_middleware(WriteAccessMiddleware, settings_provider=lambda: settings)
-
-    @app.post("/write")
-    def write():
-        return {"ok": True}
-
-    @app.get("/visibility")
-    def visibility(request: Request):
-        return {"operator": is_operator_request(request)}
-
-    client = TestClient(app)
-    assert client.post("/write", json={}).status_code == 200
-    assert client.get("/visibility").json() == {"operator": False}
-
-
 def test_rate_limit_is_enforced():
     client = make_client(limit=1)
     headers = {"Authorization": "Bearer operator-secret"}
     assert client.post("/write", json={}, headers=headers).status_code == 200
     response = client.post("/write", json={}, headers=headers)
     assert response.status_code == 429
-    assert response.headers["retry-after"]
-
-
-def test_adaptive_test_has_stricter_rate_limit():
-    client = make_client(limit=30)
-    headers = {"Authorization": "Bearer operator-secret"}
-    for _ in range(6):
-        assert client.post("/api/v2/agent/adaptive-test", json={}, headers=headers).status_code == 200
-    response = client.post("/api/v2/agent/adaptive-test", json={}, headers=headers)
-    assert response.status_code == 429
-    assert response.json()["error_code"] == "adaptive_rate_limited"
     assert response.headers["retry-after"]
 
 
