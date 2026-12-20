@@ -115,8 +115,11 @@ def in_trace_order(events: list[TraceEvent]) -> list[TraceEvent]:
 
 def suite_cases(db: Session, suite: TestSuite) -> list[TestCase]:
     rows = list(db.scalars(select(TestCase).where(TestCase.suite_id == suite.id)).all())
-    order = {case_id: i for i, case_id in enumerate(suite.case_ids or [])}
-    return sorted(rows, key=lambda row: (order.get(row.id, len(order)), row.id))
+    if suite.case_ids:
+        order = {case_id: i for i, case_id in enumerate(suite.case_ids)}
+        rows = [row for row in rows if row.id in order]
+        return sorted(rows, key=lambda row: order[row.id])
+    return sorted(rows, key=lambda row: row.id)
 
 
 @router.get("/agents")

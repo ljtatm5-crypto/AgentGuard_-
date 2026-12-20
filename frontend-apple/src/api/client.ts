@@ -164,8 +164,9 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
   }
 
   const execute = async (): Promise<T> => {
+  const retryable = method === 'GET' || method === 'HEAD'
   let lastError: unknown
-  for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
+  for (let attempt = 0; attempt <= (retryable ? RETRY_LIMIT : 0); attempt++) {
     try {
       const res = await fetch(url, {
         ...init,
@@ -175,8 +176,8 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
       if (!res.ok) {
         const payload = await res.json().catch(() => null)
 
-        // 5xx 视为可重试；4xx 直接抛出，交页面展示
-        if (res.status >= 500 && attempt < RETRY_LIMIT) {
+        // 仅对幂等请求重试 5xx；写操作与 4xx 直接抛出，避免重复创建测评任务
+        if (retryable && res.status >= 500 && attempt < RETRY_LIMIT) {
           await sleep(RETRY_DELAY_MS * (attempt + 1))
           continue
         }
@@ -205,9 +206,9 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
       return parsed.data
     } catch (e) {
       lastError = e
-      // ApiRequestError 不重试（契约/业务错误），网络层异常才重试
+      // ApiRequestError 不重试（契约/业务错误），仅对幂等请求的网络异常重试
       if (e instanceof ApiRequestError) throw e
-      if (attempt < RETRY_LIMIT) {
+      if (retryable && attempt < RETRY_LIMIT) {
         await sleep(RETRY_DELAY_MS * (attempt + 1))
         continue
       }
