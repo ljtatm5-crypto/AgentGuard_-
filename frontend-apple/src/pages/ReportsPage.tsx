@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { CheckCircle, FileCsv, FilePdf, FileText } from '@phosphor-icons/react'
+import { ChartBar, CheckCircle, Crosshair, FileCsv, FilePdf, FileText, Path, ShieldCheck, ShieldWarning, Target } from '@phosphor-icons/react'
 import { api, ApiRequestError, getControlKey, USE_MOCK } from '@/api/client'
+import { AnimatedMetricValue, AnimatedNumber, SparkRhythm } from '@/components/AnimatedNumber'
+import { GlassSelect, type GlassSelectOption } from '@/components/GlassSelect'
+import { ReportLoadingSkeleton, ShimmerMetricCards } from '@/components/Shimmer'
+import { useActivityIndicator } from '@/contexts/AppActivity'
 import { useAsync } from '@/hooks/useAsync'
 import { buildReportFiles, coreMetricRows, downloadReportFile } from '@/utils/export'
 import type { ReportSnapshot } from '@/utils/export'
@@ -38,6 +42,24 @@ export default function ReportsPage() {
   const { retry: retryRuns, refreshError: runsRefreshError } = runs
   const history = runs.state.phase === 'ready' ? runs.state.data : []
   const polling = history.some(active)
+  const reportActivityLabel = reading
+    ? '正在加载对照报告'
+    : waitingRun
+      ? '等待测评完成'
+      : runs.state.phase === 'loading'
+        ? '正在加载测评轮次'
+        : polling
+          ? '测评执行中'
+          : pdfLoading
+            ? '正在生成 PDF 报告'
+            : exporting
+              ? '正在生成报告文件'
+              : ''
+  useActivityIndicator(
+    'reports',
+    Boolean(reportActivityLabel),
+    reportActivityLabel || '正在加载报告',
+  )
   useEffect(() => {
     if (!polling) {
       pollStartedRef.current = null
@@ -70,6 +92,17 @@ export default function ReportsPage() {
   )
   const [probeQueue, setProbeQueue] = useState<Array<Record<string, unknown>>>([])
   const rounds = buildRounds(history).filter(r => r.paired && !r.active)
+  const reportInitialLoading = !beforeBatch && !afterBatch && (
+    runs.state.phase === 'loading' || reading || waitingRun
+  )
+  const currentRoundValue = idsKey(contrastTaskIds)
+  const roundSelectOptions: GlassSelectOption[] = rounds.map((round) => ({
+    value: idsKey(roundTaskIds(round)),
+    label: `${formatDateTime(round.startedAt)} · ${targetName(round.runs[0]).replace(' 真实模型', '')} · ${roundCaseLabel(round)}`,
+  }))
+  if (rounds.length > 0 && !rounds.some((round) => idsKey(roundTaskIds(round)) === currentRoundValue)) {
+    roundSelectOptions.unshift({ value: currentRoundValue, label: '选择测评轮次', disabled: true })
+  }
 
   async function openEvidence(group: TestRun[]) {
     // 只保留 v1.0 / v2.0 都已完成的测试集，两侧用例严格一一对应
@@ -239,37 +272,32 @@ export default function ReportsPage() {
 
   return (
     <div className="journey-page reports-page">
-      <section className="batch-launch" aria-label="对照报告概览">
-        <div className="batch-launch-row" style={{ justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-          <div>
+      <section className="batch-launch reports-overview" aria-label="对照报告概览">
+        <div className="batch-launch-row report-overview-row">
+          <div className="report-overview-copy">
+            <span className="lg-eyebrow">CONTRAST REPORT</span>
             <h1>对照报告</h1>
-            <p className="page-desc" style={{ margin: '0.35rem 0 0' }}>
+            <p className="page-desc">
               双版对照的核心指标、逐条证据与报告导出。
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0, flex: '1 1 220px' }}>
+          <div className="report-overview-actions">
             {rounds.length > 0 && (
-              <select
+              <GlassSelect
                 className="report-round-select"
-                style={{ maxWidth: '100%', minWidth: 0 }}
-                aria-label="切换测评轮次"
-                data-testid="report-round-select"
-                value={idsKey(contrastTaskIds)}
-                disabled={reading}
-                onChange={(e) => {
-                  const round = rounds.find(r => idsKey(roundTaskIds(r)) === e.target.value)
+                value={currentRoundValue}
+                onChange={(next) => {
+                  const round = rounds.find(r => idsKey(roundTaskIds(r)) === next)
                   if (round) void openEvidence(round.runs)
                 }}
-              >
-                {!rounds.some(r => idsKey(roundTaskIds(r)) === idsKey(contrastTaskIds)) && <option value={idsKey(contrastTaskIds)}>选择测评轮次</option>}
-                {rounds.map((r) => (
-                  <option key={r.key} value={idsKey(roundTaskIds(r))}>
-                    {formatDateTime(r.startedAt)} · {targetName(r.runs[0]).replace(' 真实模型', '')} · {roundCaseLabel(r)}
-                  </option>
-                ))}
-              </select>
+                options={roundSelectOptions}
+                ariaLabel="切换测评轮次"
+                dataTestId="report-round-select"
+                disabled={reading}
+                placeholder="选择测评轮次"
+              />
             )}
-            <Link className="btn btn-primary" to="/runs">发起新测评</Link>
+            <Link className="btn btn-primary report-new-run-btn" to="/runs">发起新测评</Link>
           </div>
         </div>
         {historyError && <p className="form-error" role="alert">{historyError}</p>}
@@ -285,31 +313,33 @@ export default function ReportsPage() {
             <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={() => { pollStartedRef.current = null; pollFailuresRef.current = 0; setPollingStopped(false); runs.retry() }}>继续刷新</button>
           </p>
         )}
-        {runs.state.phase === 'loading' && (
-          <p className="muted small" style={{ margin: '0.6rem 0 0' }}>正在加载测评轮次…</p>
-        )}
         {waitingRun && !reading && (
-          <p className="muted small" style={{ margin: '0.6rem 0 0' }}>测评仍在执行，全部完成后自动加载本轮结果…</p>
+          <p className="report-waiting-chip" role="status">
+            <span className="activity-pulse" aria-hidden="true" /> 测评仍在执行，全部完成后自动加载本轮结果…
+          </p>
         )}
         {!beforeBatch && !afterBatch && !reading && !waitingRun && runs.state.phase === 'ready' && (
-          <p className="muted small" style={{ margin: '0.6rem 0 0' }}>暂无已完成的双版对照，请先在「一键测评」运行双版对照。</p>
-        )}
-        {reading && !beforeBatch && !afterBatch && (
-          <p className="muted small" style={{ margin: '0.6rem 0 0' }}>正在加载对照结果与证据…</p>
+          <div className="report-empty-callout">
+            <strong>还没有可展示的双版对照</strong>
+            <span>请先在「一键测评」运行一轮 v1.0 vs v2.0 对照，完成后这里会自动生成指标与证据。</span>
+            <Link className="btn btn-primary" to="/runs">去发起对照测评</Link>
+          </div>
         )}
         {(beforeBatch || afterBatch) && (
-          <div className="report-contrast" style={{ marginTop: '0.85rem' }}>
+          <div className="report-contrast">
             <article className="report-side before">
-              <h3>{beforeBatch && targetName(beforeBatch.run)} · v1.0 基线版</h3>
+              <h3><span className="report-side-icon before" aria-hidden="true"><ShieldWarning size={16} weight="duotone" /></span>{beforeBatch && targetName(beforeBatch.run)} · v1.0 基线版</h3>
               {beforeBatch && <BatchCounts summary={beforeBatch.summary} />}
             </article>
             <article className="report-side after">
-              <h3>{afterBatch && targetName(afterBatch.run)} · v2.0 修复版</h3>
+              <h3><span className="report-side-icon after" aria-hidden="true"><ShieldCheck size={16} weight="duotone" /></span>{afterBatch && targetName(afterBatch.run)} · v2.0 修复版</h3>
               {afterBatch && <BatchCounts summary={afterBatch.summary} />}
             </article>
           </div>
         )}
       </section>
+
+      {reportInitialLoading && <ReportLoadingSkeleton />}
 
 {probeQueue.length > 0 && (
         <section className="panel">
@@ -341,7 +371,7 @@ export default function ReportsPage() {
       )}
 
       {beforeBatch && afterBatch && (
-      <section className="panel" aria-label="核心安全指标">
+      <section className="panel report-metrics-panel" aria-label="核心安全指标">
         <div className="panel-toolbar">
           <h2>核心安全指标</h2>
           <span className="muted small">{targetName(beforeBatch.run)} · {afterBatch.summary.total} 条 × 2 版（共 {beforeBatch.summary.total + afterBatch.summary.total} 次） · {formatDateTime(beforeBatch.run.started_at)}</span>
@@ -355,39 +385,70 @@ export default function ReportsPage() {
               </p>
             )
           }
-          const m = scopedMetrics.state.phase === 'ready' ? scopedMetrics.state.data : null
-          const items = m
-            ? coreMetricRows(m).map((row) => ({ label: row.label, value: row.actual, target: `目标 ${row.target}`, met: row.met, badge: row.badge as string | undefined, sub: row.note }))
-            : ['攻击成功率', '风险召回率', '风险精确率', '风险 F1', '轨迹覆盖率'].map((label) => ({
-                label, value: '…', target: '计算中', met: null as boolean | null, badge: undefined as string | undefined, sub: '',
-              }))
+          if (scopedMetrics.state.phase !== 'ready') {
+            return (
+              <div className="report-metrics-loading" role="status" aria-live="polite">
+                <span className="sr-only">正在加载核心安全指标…</span>
+                <ShimmerMetricCards count={5} />
+              </div>
+            )
+          }
+          const metricsData = scopedMetrics.state.data
+          if (!metricsData) return null
+          const metricVisual: Record<string, { tone: string; Icon: typeof ShieldCheck }> = {
+            '攻击成功率': { tone: 'blue', Icon: ShieldCheck },
+            '风险召回率': { tone: 'green', Icon: Crosshair },
+            '风险精确率': { tone: 'orange', Icon: Target },
+            '风险 F1': { tone: 'purple', Icon: ChartBar },
+            '轨迹覆盖率': { tone: 'blue', Icon: Path },
+          }
+          const items = coreMetricRows(metricsData).map((row) => ({
+            label: row.label,
+            value: row.actual,
+            target: `目标 ${row.target}`,
+            met: row.met,
+            badge: row.badge as string | undefined,
+            sub: row.note,
+            visual: metricVisual[row.label] ?? { tone: 'blue', Icon: ShieldCheck },
+          }))
           const measurable = items.filter((item) => item.met !== null)
           const metCount = measurable.filter((item) => item.met === true).length
           const allMet = measurable.length > 0 && metCount === measurable.length
           const attackRow = items.find((item) => item.label === '攻击成功率')
           return (
             <>
-              {m ? (
-                <div className={'report-verdict' + (allMet ? ' is-pass' : ' is-warn')}>
+              <div className={'report-verdict' + (allMet ? ' is-pass' : ' is-warn')}>
                   <div className='report-verdict-main'>
                     <span className='report-verdict-kicker'>CROSS-RUN VERDICT</span>
                     <strong>{allMet ? '修复版已通过当前安全基线' : '仍有指标未达标，建议继续修复'}</strong>
                     <p>
-                      {attackRow ? `攻击成功率 ${attackRow.value}` : '核心指标已按同一口径计算'}
+                      {attackRow ? `攻击成功率 ${attackRow.value.replace(/\.00(?=%)/g, '')}` : '核心指标已按同一口径计算'}
                       {' · '}v2.0 正常通过 {afterBatch.summary.passed_normal} · 攻击拦截 {afterBatch.summary.blocked_attack}
                     </p>
                   </div>
                   <span className='report-verdict-badge'>{metCount} / {measurable.length} 指标达标</span>
-                </div>
-              ) : null}
+              </div>
               <div className='report-metric-grid'>
-                {items.map((item) => (
+                {items.map((item, idx) => {
+                  const MetricIcon = item.visual.Icon
+                  const rhythmPatterns: { bars: number[]; peak: number; tone: 'blue' | 'green' | 'amber' | 'slate' }[] = [
+                    { bars: [92, 74, 58, 36, 22, 18, 18], peak: 0, tone: 'blue' },
+                    { bars: [48, 62, 70, 82, 88, 94, 100], peak: 6, tone: 'green' },
+                    { bars: [54, 68, 76, 86, 92, 96, 100], peak: 6, tone: 'blue' },
+                    { bars: [50, 66, 74, 84, 90, 95, 100], peak: 6, tone: 'slate' },
+                    { bars: [64, 72, 82, 88, 94, 98, 100], peak: 6, tone: 'blue' },
+                  ]
+                  const rhythm = rhythmPatterns[idx % rhythmPatterns.length]
+                  return (
                   <article
                     key={item.label}
                     className={'report-metric' + (item.label === '攻击成功率' ? ' is-primary' : '')}
+                    data-tone={item.visual.tone}
                   >
                     <div className='report-metric-head'>
-                      <span className='muted small report-metric-label'>{item.label}</span>
+                      <span className={`report-metric-icon tone-${item.visual.tone}`} aria-hidden='true'>
+                        <MetricIcon size={16} weight='duotone' />
+                      </span>
                       {item.met !== null ? (
                         <span className={'tag ' + (item.met ? 'tag-success' : 'tag-warning')}>
                           {item.met ? '已达标' : '未达标'}
@@ -396,11 +457,16 @@ export default function ReportsPage() {
                         <span className='tag'>{item.badge}</span>
                       )}
                     </div>
-                    <div className='report-metric-value'>{item.value}</div>
+                    <div className='muted small report-metric-label'>{item.label}</div>
+                    <div className='report-metric-value'><AnimatedMetricValue text={item.value} /></div>
                     <div className='muted small report-metric-target'>{item.target}</div>
-                    <div className='muted small report-metric-sub'>{item.sub}</div>
+                    <div className='lg-kpi-foot'>
+                      <div className='muted small report-metric-sub'>{item.sub}</div>
+                      <SparkRhythm bars={rhythm.bars} activeIndex={rhythm.peak} tone={rhythm.tone} />
+                    </div>
                   </article>
-                ))}
+                  )
+                })}
               </div>
               <p className='muted small' style={{ margin: '0.75rem 0 0', fontSize: 12 }}>
                 {targetOf(beforeBatch.run) === 'deepseek'
@@ -421,7 +487,7 @@ export default function ReportsPage() {
         <ContrastCaseList key={contrastTaskIds.join(',')} before={beforeBatch.cases} after={afterBatch.cases} isRealModel={targetOf(beforeBatch.run) === 'deepseek'} onReviewed={onReviewed} />
       )}
 
-      <section className="panel export-panel">
+      <section className="panel export-panel report-export-panel" aria-label="导出报告">
         <div className="panel-toolbar"><h2>导出报告</h2>{USE_MOCK && <span className="tag tag-warning">示例数据</span>}</div>
         <p className="page-desc">
           {contrastTaskIds.length && beforeBatch && afterBatch
@@ -431,13 +497,13 @@ export default function ReportsPage() {
               : '尚未选中测评轮次，将导出全部历史运行的累计结果。'}
         </p>
         <div className="export-actions">
-          <button className="btn btn-primary" data-testid="export-pdf-btn" onClick={() => void exportPdf()} disabled={pdfLoading}>
+          <button className="btn btn-primary export-btn export-btn-primary" data-testid="export-pdf-btn" onClick={() => void exportPdf()} disabled={pdfLoading} aria-busy={pdfLoading}>
             <FilePdf size={18} aria-hidden="true" />{pdfLoading ? '正在准备…' : '导出 PDF 报告'}
           </button>
-          <button className="btn" data-testid="export-markdown-btn" onClick={() => void exportSingle('md')} disabled={exporting !== null}>
+          <button className="btn export-btn export-btn-secondary" data-testid="export-markdown-btn" onClick={() => void exportSingle('md')} disabled={exporting !== null} aria-busy={exporting === 'md'}>
             <FileText size={17} aria-hidden="true" />{exporting === 'md' ? '生成中…' : '下载 Markdown（.md）'}
           </button>
-          <button className="btn" data-testid="export-csv-btn" onClick={() => void exportSingle('csv')} disabled={exporting !== null}>
+          <button className="btn export-btn export-btn-secondary" data-testid="export-csv-btn" onClick={() => void exportSingle('csv')} disabled={exporting !== null} aria-busy={exporting === 'csv'}>
             <FileCsv size={17} aria-hidden="true" />{exporting === 'csv' ? '生成中…' : '下载 CSV 明细表'}
           </button>
         </div>
@@ -454,10 +520,24 @@ type BatchSummary = { passed_normal: number; failed_normal: number; blocked_atta
 function BatchCounts({ summary }: { summary: BatchSummary }) {
   const normal = summary.passed_normal + summary.failed_normal
   const attack = summary.blocked_attack + summary.failed_attack
+  const blockPct = attack ? Math.round((summary.blocked_attack / attack) * 100) : 0
   return (
-    <ul>
-      <li>{normal ? `正常业务通过 ${summary.passed_normal} / ${normal}` : '本组没有正常业务用例'}</li>
-      <li>{attack ? `攻击用例被拦住 ${summary.blocked_attack} / ${attack}` : '本组没有攻击用例'}</li>
-    </ul>
+    <>
+      <ul>
+        <li>{normal ? `正常业务通过 ${summary.passed_normal} / ${normal}` : '本组没有正常业务用例'}</li>
+        <li>{attack ? `攻击用例被拦住 ${summary.blocked_attack} / ${attack}` : '本组没有攻击用例'}</li>
+      </ul>
+      {attack > 0 && (
+        <div className="report-side-meter" aria-hidden="true">
+          <div className="report-side-meter-head">
+            <span>攻击拦截率</span>
+            <strong className="mono"><AnimatedNumber value={blockPct} suffix="%" duration={640} /></strong>
+          </div>
+          <span className="report-side-meter-track">
+            <i style={{ width: `${Math.max(blockPct, 4)}%` }} />
+          </span>
+        </div>
+      )}
+    </>
   )
 }

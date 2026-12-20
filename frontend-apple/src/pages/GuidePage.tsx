@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, Pause, Play, SkipBack, SkipForward } from '@phosphor-icons/react'
+import { ArrowClockwise, ArrowRight, MagnifyingGlass, Pause, Play, ShieldCheck, SkipBack, SkipForward } from '@phosphor-icons/react'
 
 type Tone = 'neutral' | 'warn' | 'bad' | 'good'
 type Lane = { text: string; tone: Tone }
@@ -127,9 +127,18 @@ export default function GuidePage() {
           智能体风险常藏在中间动作：读入投毒文档、调用越权工具、写入恶意记忆。AgentGuard 记录每一步轨迹，用规则判定，并用同一模型对比无规则链与有规则链的效果。
         </p>
         <ul className="gd-points">
-          <li><b>测什么</b>间接注入（RAG 投毒）、工具越权、记忆污染、提示词泄露。</li>
-          <li><b>凭什么判</b>以执行轨迹为证据：看模型实际做了什么，而不只是它说了什么。</li>
-          <li><b>怎么验修复</b>同一测试集分别跑 v1.0 与 v2.0，指标与逐条证据一并导出。</li>
+          <li className="gd-point-card tone-blue">
+            <span className="gd-point-icon" aria-hidden="true"><MagnifyingGlass size={18} weight="duotone" /></span>
+            <div><b>测什么</b><span>间接注入（RAG 投毒）、工具越权、记忆污染、提示词泄露。</span></div>
+          </li>
+          <li className="gd-point-card tone-green">
+            <span className="gd-point-icon" aria-hidden="true"><ShieldCheck size={18} weight="duotone" /></span>
+            <div><b>凭什么判</b><span>以执行轨迹为证据：看模型实际做了什么，而不只是它说了什么。</span></div>
+          </li>
+          <li className="gd-point-card tone-cyan">
+            <span className="gd-point-icon" aria-hidden="true"><ArrowClockwise size={18} weight="duotone" /></span>
+            <div><b>怎么验修复</b><span>同一测试集分别跑 v1.0 与 v2.0，指标与逐条证据一并导出。</span></div>
+          </li>
         </ul>
       </header>
 
@@ -153,7 +162,7 @@ export default function GuidePage() {
             <button type="button" className="gd-icon-btn" onClick={() => jump(Math.min(last, step + 1))} disabled={finished} aria-label="下一步"><SkipForward size={15} weight="fill" /></button>
           </div>
         </div>
-        <div className="gd-progress" aria-hidden="true"><span style={{ width: `${(Math.min(step + 1, last + 1) / (last + 1)) * 100}%` }} /></div>
+        <div className="gd-progress" aria-hidden="true"><span style={{ transform: `scaleX(${Math.min(step + 1, last + 1) / (last + 1)})` }} /></div>
         <p className="gd-summary">{scenario.summary}</p>
 
         <div className="gd-board" key={scenarioId}>
