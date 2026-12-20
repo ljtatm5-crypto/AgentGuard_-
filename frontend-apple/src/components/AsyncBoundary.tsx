@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ShimmerTable } from '@/components/Shimmer'
 import { ArrowClockwise, Tray, WarningCircle } from '@phosphor-icons/react'
 import type { AsyncState } from '@/hooks/useAsync'
 
@@ -8,21 +9,19 @@ export function AsyncBoundary<T>({
   isEmpty,
   onRetry,
   children,
+  loading,
 }: {
   state: AsyncState<T>
   isEmpty?: (data: T) => boolean
   onRetry?: () => void
   children: (data: T) => ReactNode
+  loading?: ReactNode
 }) {
   if (state.phase === 'loading') {
     return (
-      <div className="state-box state-loading" role="status" aria-live="polite" data-testid="state-loading">
-        <div className="skeleton-stack" aria-hidden="true">
-          <span className="skeleton-line skeleton-short" />
-          <span className="skeleton-line skeleton-wide" />
-          <span className="skeleton-line" />
-        </div>
-        <p className="muted">正在获取最新记录…</p>
+      <div className="state-box state-loading lg-state-loading" role="status" aria-live="polite" data-testid="state-loading">
+        <span className="sr-only">正在获取最新记录…</span>
+        {loading ?? <ShimmerTable rows={4} columns={5} />}
       </div>
     )
   }

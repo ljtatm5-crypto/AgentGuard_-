@@ -1,11 +1,14 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, CaretDown, CaretLeft, CaretRight, CaretUp } from '@phosphor-icons/react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, CaretDown, CaretLeft, CaretRight, CaretUp, FunnelSimple, MagnifyingGlass, X } from '@phosphor-icons/react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, ApiRequestError } from '@/api/client'
+import { AnimatedNumber } from '@/components/AnimatedNumber'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
+import { GlassSelect } from '@/components/GlassSelect'
+import { ChainDrawerSkeleton } from '@/components/Shimmer'
 import { FindingStatusTag, SeverityTag } from '@/components/Tags'
 import { useAsync } from '@/hooks/useAsync'
-import { RISK_TAG_LABELS } from '@/types/enums'
+import { FINDING_STATUS_LABELS, RISK_TAG_LABELS, SEVERITY_LABELS, SEVERITY_ORDER } from '@/types/enums'
 import { formatDateTime } from '@/utils/time'
 import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import type { Finding } from '@/types/api'
@@ -47,6 +50,10 @@ export default function FindingsPage() {
   const [reviewing, setReviewing] = useState(false)
   const [reviewError, setReviewError] = useState('')
   const [reviewSuccess, setReviewSuccess] = useState('')
+  const [filterRisk, setFilterRisk] = useState('')
+  const [filterSeverity, setFilterSeverity] = useState('')
+  const [filterStatus, setFilterStatus] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
   const chainPanelRef = useRef<HTMLElement>(null)
   const timersRef = useRef<number[]>([])
   const scrolledForRef = useRef('')
@@ -54,7 +61,39 @@ export default function FindingsPage() {
     () => (selected ? api.getFindingChain(selected) : Promise.resolve(null)),
     [selected],
   )
-  const findings = state.phase === 'ready' ? state.data : []
+  const findings = useMemo(() => (state.phase === 'ready' ? state.data : []), [state])
+  const hasActiveFilter = Boolean(filterRisk || filterSeverity || filterStatus || searchQuery.trim())
+  const filteredFindings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return findings.filter((item) => (
+      (!filterRisk || item.risk_tag === filterRisk)
+      && (!filterSeverity || item.severity === filterSeverity)
+      && (!filterStatus || item.status === filterStatus)
+      && (!q
+        || item.title.toLowerCase().includes(q)
+        || (RISK_TAG_LABELS[item.risk_tag] || '').toLowerCase().includes(q)
+        || item.agent_version.toLowerCase().includes(q))
+    ))
+  }, [findings, filterRisk, filterSeverity, filterStatus, searchQuery])
+  const riskFilterOptions = useMemo(() => [
+    { value: '', label: '全部风险类型' },
+    ...Array.from(new Set(findings.map((item) => item.risk_tag)))
+      .sort()
+      .map((tag) => ({ value: tag, label: RISK_TAG_LABELS[tag] || tag })),
+  ], [findings])
+  const severityFilterOptions = useMemo(() => [
+    { value: '', label: '全部严重等级' },
+    ...SEVERITY_ORDER
+      .filter((severity) => findings.some((item) => item.severity === severity))
+      .map((severity) => ({ value: severity, label: SEVERITY_LABELS[severity] })),
+  ], [findings])
+  const statusFilterOptions = useMemo(() => [
+    { value: '', label: '全部状态' },
+    ...Array.from(new Set(findings.map((item) => item.status))).map((status) => ({
+      value: status,
+      label: FINDING_STATUS_LABELS[status] || status,
+    })),
+  ], [findings])
 
   // 从对话演示带 ?risk= 跳来：定位到同类型的最新缺陷，翻到所在页、展开并高亮
   const [searchParams, setSearchParams] = useSearchParams()
@@ -71,7 +110,10 @@ export default function FindingsPage() {
     }
     const target = state.data[index]
     setNoMatch('')
-    setPage(Math.floor(index / PAGE_SIZE) + 1)
+    setFilterRisk(focusRisk)
+    setFilterSeverity('')
+    setFilterStatus('')
+    setPage(1)
     setSelected(target.id)
     setSelectedNodeId('')
     setShowAllEvents(false)
@@ -106,12 +148,38 @@ export default function FindingsPage() {
     return () => window.cancelAnimationFrame(frame)
   }, [selected, chain.state.phase])
 
-  const totalPages = Math.max(1, Math.ceil(findings.length / PAGE_SIZE))
+  const totalPages = Math.max(1, Math.ceil(filteredFindings.length / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
   const pageStart = (currentPage - 1) * PAGE_SIZE
-  const pageFindings = findings.slice(pageStart, pageStart + PAGE_SIZE)
-  const rangeStart = findings.length === 0 ? 0 : pageStart + 1
-  const rangeEnd = Math.min(pageStart + PAGE_SIZE, findings.length)
+  const pageFindings = filteredFindings.slice(pageStart, pageStart + PAGE_SIZE)
+  const rangeStart = filteredFindings.length === 0 ? 0 : pageStart + 1
+  const rangeEnd = Math.min(pageStart + PAGE_SIZE, filteredFindings.length)
+
+  function resetInspector() {
+    setSelected(null)
+    setSelectedNodeId('')
+    setShowAllEvents(false)
+    setReviewError('')
+    setReviewSuccess('')
+    scrolledForRef.current = ''
+  }
+
+  function applyFilter(kind: 'risk' | 'severity' | 'status', value: string) {
+    if (kind === 'risk') setFilterRisk(value)
+    else if (kind === 'severity') setFilterSeverity(value)
+    else setFilterStatus(value)
+    setPage(1)
+    resetInspector()
+  }
+
+  function clearFilters() {
+    setFilterRisk('')
+    setFilterSeverity('')
+    setFilterStatus('')
+    setSearchQuery('')
+    setPage(1)
+    resetInspector()
+  }
 
   useEffect(() => {
     if (page !== currentPage) setPage(currentPage)
@@ -192,33 +260,139 @@ export default function FindingsPage() {
 
   return (
     <div className="findings-page">
-      <header className="journey-hero">
-        <h1>攻击链与缺陷</h1>
-        <p>
-          汇总批量测评检出的缺陷，按「入口 → 行为 → 影响 → 修复」拆解；实线为证据，虚线为推断。
-        </p>
-        <div className="journey-actions">
-          <Link className="btn btn-primary" to="/workbench">看单轮攻击链</Link>
-          <Link className="btn" to="/runs">一键测评</Link>
-          <Link className="btn" to="/reports">对照报告</Link>
+      <header className="journey-hero findings-hero">
+        <div className="hero-main-col">
+          <span className="lg-eyebrow">ATTACK CHAIN TELEMETRY</span>
+          <h1>攻击链与缺陷</h1>
+          <p>
+            汇总批量测评检出的缺陷，按「入口 → 行为 → 影响 → 修复」拆解；实线为证据，虚线为推断。
+          </p>
+          <div className="journey-actions">
+            <Link className="btn btn-primary" to="/workbench">看单轮攻击链</Link>
+            <Link className="btn" to="/runs">一键测评</Link>
+            <Link className="btn" to="/reports">对照报告</Link>
+          </div>
         </div>
+        <aside className="hero-telemetry findings-telemetry" aria-hidden="true">
+          {(() => {
+            const total = findings.length
+            const critical = findings.filter((item) => item.severity === 'critical').length
+            const high = findings.filter((item) => item.severity === 'high').length
+            const other = Math.max(0, total - critical - high)
+            const denom = Math.max(1, total)
+            return (
+              <>
+                <div className="telemetry-bars-head">
+                  <span>缺陷严重度分布</span>
+                  <strong className="mono">{state.phase === 'ready' ? <><AnimatedNumber value={total} /> 条记录</> : '加载中…'}</strong>
+                </div>
+                <div className="telemetry-stacked-bar">
+                  <i className="seg-critical" style={{ width: `${(critical / denom) * 100}%` }} />
+                  <i className="seg-high" style={{ width: `${(high / denom) * 100}%` }} />
+                  <i className="seg-other" style={{ width: `${(other / denom) * 100}%` }} />
+                </div>
+                <div className="telemetry-severity-counts">
+                  <span><i className="dot-critical" />严重 <b className="mono"><AnimatedNumber value={critical} /></b></span>
+                  <span><i className="dot-high" />高危 <b className="mono"><AnimatedNumber value={high} /></b></span>
+                  <span><i className="dot-other" />中低危 <b className="mono"><AnimatedNumber value={other} /></b></span>
+                </div>
+                <div className="telemetry-chain-mini">
+                  <span><i>01</i>入口</span>
+                  <em />
+                  <span><i>02</i>行为</span>
+                  <em />
+                  <span><i>03</i>影响</span>
+                  <em />
+                  <span className="is-fix"><i>04</i>修复</span>
+                </div>
+              </>
+            )
+          })()}
+        </aside>
       </header>
 
-      <section className="panel">
-        <h2>缺陷列表</h2>
+      <section className="panel lg-table-card findings-list-panel">
+        <div className="findings-list-head lg-table-card-head">
+          <div>
+            <span className="lg-eyebrow">FINDINGS</span>
+            <h2>缺陷列表</h2>
+          </div>
+          {state.phase === 'ready' && (
+            <span className="findings-count-badge">显示 <b>{filteredFindings.length}</b> / {findings.length} 条</span>
+          )}
+        </div>
         {noMatch && (
-          <p className="muted small" role="status">
+          <p className="muted small no-match-note" role="status">
             批量缺陷中暂无「{noMatch}」类缺陷。对话演示是单轮攻击，缺陷来自“一键测评”，可先跑一轮再回来查看。
           </p>
         )}
+        {state.phase === 'ready' && findings.length > 0 && (
+          <div className="findings-filter-bar lg-table-card-toolbar" role="group" aria-label="筛选缺陷">
+            <div className="findings-filter-left">
+              <button
+                type="button"
+                className={`findings-filter-all${hasActiveFilter ? '' : ' active'}`}
+                aria-pressed={!hasActiveFilter}
+                onClick={clearFilters}
+              >
+                <FunnelSimple size={14} aria-hidden="true" /> 全部
+              </button>
+              <GlassSelect
+                value={filterRisk}
+                onChange={(value) => applyFilter('risk', value)}
+                options={riskFilterOptions}
+                ariaLabel="按风险类型筛选"
+                size="sm"
+                className="findings-filter-select"
+              />
+              <GlassSelect
+                value={filterSeverity}
+                onChange={(value) => applyFilter('severity', value)}
+                options={severityFilterOptions}
+                ariaLabel="按严重等级筛选"
+                size="sm"
+                className="findings-filter-select"
+              />
+              <GlassSelect
+                value={filterStatus}
+                onChange={(value) => applyFilter('status', value)}
+                options={statusFilterOptions}
+                ariaLabel="按状态筛选"
+                size="sm"
+                className="findings-filter-select"
+              />
+              {hasActiveFilter && (
+                <button type="button" className="findings-filter-clear" onClick={clearFilters}>
+                  <X size={13} aria-hidden="true" /> 清除筛选
+                </button>
+              )}
+            </div>
+            <div className="lg-table-card-right">
+              <label className="lg-search-box">
+                <MagnifyingGlass size={14} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => { setSearchQuery(event.target.value); setPage(1); resetInspector() }}
+                  placeholder="搜索缺陷标题或风险…"
+                  aria-label="搜索缺陷"
+                />
+                {searchQuery && (
+                  <button type="button" className="lg-search-clear" onClick={() => { setSearchQuery(''); setPage(1) }} aria-label="清除搜索">
+                    <X size={11} weight="bold" aria-hidden="true" />
+                  </button>
+                )}
+              </label>
+            </div>
+          </div>
+        )}
         <AsyncBoundary state={state} isEmpty={(d) => d.length === 0} onRetry={retry}>
-          {(data) => (
+          {() => (
             <>
             <div className="table-scroll" tabIndex={0} role="region" aria-label="缺陷列表">
             <table data-testid="findings-table">
               <thead>
                 <tr>
-                  <th>ID</th>
                   <th>标题</th>
                   <th>风险类型</th>
                   <th>严重等级</th>
@@ -228,27 +402,38 @@ export default function FindingsPage() {
                 </tr>
               </thead>
               <tbody>
+                {pageFindings.length === 0 && (
+                  <tr className="findings-empty-row">
+                    <td colSpan={6}>
+                      没有符合当前筛选条件的缺陷。
+                      {hasActiveFilter && <button type="button" className="btn findings-empty-reset" onClick={clearFilters}>清除筛选</button>}
+                    </td>
+                  </tr>
+                )}
                 {pageFindings.map((f) => {
                   const isOpen = selected === f.id
                   return (
                     <Fragment key={f.id}>
-                      <tr id={`finding-row-${f.id}`} className={`${isOpen ? 'row-active' : ''}${flashId === f.id ? ' row-flash' : ''}`.trim() || undefined}>
-                        <td className="mono finding-id-cell" title={f.id}>
-                          <span className="finding-id-long">{f.id}</span>
-                          <span className="finding-id-short">{f.id.slice(0, 8)}…</span>
+                      <tr
+                        id={`finding-row-${f.id}`}
+                        data-finding-id={f.id}
+                        className={`finding-row sev-${f.severity}${isOpen ? ' row-active' : ''}${flashId === f.id ? ' row-flash' : ''}`}
+                      >
+                        <td className="finding-title-cell" title={`${f.title} · ID ${f.id}`}>
+                          <span className="finding-title-text">{f.title}</span>
                         </td>
-                        <td>{f.title}</td>
-                        <td>{RISK_TAG_LABELS[f.risk_tag]}</td>
-                        <td>
+                        <td className="finding-risk-cell"><span className="finding-risk-label">{RISK_TAG_LABELS[f.risk_tag]}</span></td>
+                        <td className="finding-severity-cell">
                           <SeverityTag v={f.severity} />
                         </td>
-                        <td>
+                        <td className="finding-status-cell">
                           <FindingStatusTag v={f.status} />
                         </td>
-                        <td className="mono small" title={`测试集版本 ${f.suite_version}`}>{f.agent_version}</td>
-                        <td>
+                        <td className="mono small finding-version-cell" title={`测试集版本 ${f.suite_version} · ID ${f.id}`}>{f.agent_version}</td>
+                        <td className="finding-action-cell">
                           <button
-                            className={`btn${isOpen ? ' btn-primary' : ''}`}
+                            type="button"
+                            className={`lg-link-pill finding-chain-btn${isOpen ? ' btn-primary is-open' : ''}`}
                             onClick={() => openFinding(f)}
                             aria-expanded={isOpen}
                             aria-controls="finding-details"
@@ -265,187 +450,10 @@ export default function FindingsPage() {
             </table>
             </div>
 
-            {selected && (
-              <section ref={chainPanelRef} id="finding-details" className="finding-chain-panel" data-testid="chain-panel" aria-label="攻击链详情">
-                <div className="finding-chain-head">
-                  <div>
-                    <span className="eyebrow">攻击链详情</span>
-                    <h3>{findings.find((item) => item.id === selected)?.title || '当前缺陷'}</h3>
-                  </div>
-                  <button type="button" className="btn" onClick={() => { setSelected(null); setSelectedNodeId(''); setReviewError(''); setReviewSuccess('') }}>收起攻击链</button>
-                </div>
-                {chain.refreshError && (
-                  <p className="form-error" role="alert">
-                    刷新攻击链失败：{chain.refreshError.message}
-                    <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={chain.retry}>重试</button>
-                  </p>
-                )}
-                <AsyncBoundary state={chain.state} onRetry={chain.retry}>
-                  {(detail) => !detail ? null : (() => {
-                    const activeNode = detail.chain.find((node) => node.id === selectedNodeId)
-                      ?? detail.chain.find((node) => node.evidence.event_ids.length > 0)
-                      ?? detail.chain[0]
-                    if (!activeNode) return null
-                    const observedCount = detail.chain.filter((node) => (node.basis ?? (node.evidence.event_ids.length > 0 ? 'observed' : 'inferred')) === 'observed').length
-                    const summary = detail.chain_summary ?? {
-                      nodes: detail.chain.length,
-                      observed: observedCount,
-                      inferred: detail.chain.length - observedCount,
-                      confirmed: detail.chain.filter((node) => node.confirmation?.status === 'confirmed').length,
-                      rejected: detail.chain.filter((node) => node.confirmation?.status === 'rejected').length,
-                      confidence: detail.chain.length ? Math.min(...detail.chain.map((node) => node.confidence ?? 0.35)) : 0,
-                      note: '链路置信度取各节点最低值；inferred 节点只表示推论，不能当作攻击成功证据',
-                    }
-                    const confirmation = activeNode.confirmation ?? { status: 'pending' as const, reviewed_by: null, reviewed_at: null, note: '' }
-                    const activeObserved = (activeNode.basis ?? (activeNode.evidence.event_ids.length > 0 ? 'observed' : 'inferred')) === 'observed'
-                    const activeConfidence = activeNode.confidence ?? (activeObserved ? 0.95 : 0.35)
-                    return (
-                      <div className="attack-explorer">
-                        <section className="attack-canvas" aria-label="攻击链节点图">
-                          <div className="attack-summary">
-                            <div><span>风险等级</span><SeverityTag v={detail.severity} /></div>
-                            <div><span>实际观测节点</span><strong>{summary.observed}</strong></div>
-                            <div><span>推断节点</span><strong>{summary.inferred}</strong></div>
-                            <div><span>人工确认</span><strong>{summary.confirmed}</strong></div>
-                            <div><span>人工驳回</span><strong>{summary.rejected}</strong></div>
-                            <div><span>链路置信度</span><strong>{Math.round(summary.confidence * 100)}%</strong></div>
-                          </div>
-                          <div className="attack-graph">
-                            {detail.chain.map((node, index) => {
-                              const observed = (node.basis ?? (node.evidence.event_ids.length > 0 ? 'observed' : 'inferred')) === 'observed'
-                              const reviewState = node.confirmation?.status
-                              return (
-                                <div className="attack-node-wrap" key={node.id}>
-                                  <button
-                                    type="button"
-                                    className={`chain-node attack-node ${observed ? 'observed' : 'inferred'}${activeNode.id === node.id ? ' active' : ''}${reviewState === 'confirmed' ? ' confirmed' : reviewState === 'rejected' ? ' rejected' : ''}`}
-                                    onClick={() => selectNode(node.id)}
-                                    aria-pressed={activeNode.id === node.id}
-                                  >
-                                    <span className="chain-index">{index + 1}</span>
-                                    <span className="chain-kind">{KIND_LABEL[node.kind] || node.kind}</span>
-                                    <strong>{node.label}</strong>
-                                    <small>
-                                      {observed ? '实际事件' : '推断关系'}
-                                      {reviewState === 'confirmed' ? ' · 已确认' : reviewState === 'rejected' ? ' · 已驳回' : ''}
-                                    </small>
-                                  </button>
-                                  {index < detail.chain.length - 1 && (
-                                    <span className={`attack-link ${observed ? 'observed' : 'inferred'}`} aria-hidden="true" />
-                                  )}
-                                </div>
-                              )
-                            })}
-                          </div>
-                          <div className="attack-legend">
-                            <span><i className="solid" />实线：有事件证据</span>
-                            <span><i className="dashed" />虚线：推断关系，不代表已经发生</span>
-                            <span>{summary.note}</span>
-                          </div>
-                        </section>
-
-                        <aside className="attack-node-evidence">
-                          <div className="attack-node-evidence-head">
-                            <span className="detail-label">{KIND_LABEL[activeNode.kind] || activeNode.kind}</span>
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                              <span className={`tag ${activeObserved ? 'tag-success' : 'tag-warning'}`}>
-                                {activeObserved ? '实际观测' : '推断'}
-                              </span>
-                              {confirmation.status !== 'pending' && (
-                                <span className={`tag ${confirmation.status === 'confirmed' ? 'tag-success' : 'tag-warning'}`}>
-                                  {confirmation.status === 'confirmed' ? '已确认' : '已驳回'}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <h3>{activeNode.label}</h3>
-                          <p>{activeNode.detail}</p>
-                          <dl className="attack-node-facts">
-                            <div><dt>判定依据</dt><dd>{activeObserved ? '有可回指的轨迹事件' : '根据用例与上下文推断，未观测到直接事件'}</dd></div>
-                            <div><dt>节点置信度</dt><dd>{Math.round(activeConfidence * 100)}%</dd></div>
-                          </dl>
-                          {activeNode.unknowns && activeNode.unknowns.length > 0 && (
-                            <div className="attack-node-unknowns">
-                              <strong>尚待确认</strong>
-                              <ul>{activeNode.unknowns.map((item) => <li key={item}>{item}</li>)}</ul>
-                            </div>
-                          )}
-                          {activeNode.evidence.event_ids.length > 0 ? (
-                            <div style={{ display: 'grid', gap: 6 }}>
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                <Link
-                                  className="evidence-link"
-                                  to={`/runs?${new URLSearchParams({ run: activeNode.evidence.run_id, case: activeNode.evidence.case_id, events: activeNode.evidence.event_ids.join(',') })}`}
-                                  data-testid="evidence-link"
-                                  style={{ flex: 1 }}
-                                >
-                                  共 {activeNode.evidence.event_ids.length} 个关联事件 · 查看轨迹 <ArrowUpRight size={14} aria-hidden="true" />
-                                </Link>
-                                <button
-                                  type="button"
-                                  className="btn"
-                                  style={{ padding: '4px 10px', fontSize: 12 }}
-                                  onClick={() => setShowAllEvents((v) => !v)}
-                                >
-                                  {showAllEvents ? '收起编号' : '展开编号'}
-                                </button>
-                              </div>
-                              {showAllEvents && (
-                                <div className="mono small" style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(15,23,42,.04)', wordBreak: 'break-all', lineHeight: 1.5 }}>
-                                  {activeNode.evidence.event_ids.join(', ')}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="evidence-inferred">推断节点 · 没有可直接回指的事件</span>
-                          )}
-                          <div className="attack-node-meta">
-                            <span>运行 <b className="mono">{detail.evidence.run_id}</b></span>
-                            <span>用例 <b className="mono">{detail.evidence.case_id}</b></span>
-                          </div>
-                          {confirmation.status !== 'pending' && (
-                            <div className="attack-node-confirmation">
-                              <strong>{confirmation.status === 'confirmed' ? '人工确认记录' : '人工驳回记录'}</strong>
-                              <p>
-                                {confirmation.reviewed_by || '未填写复核人'}
-                                {confirmation.reviewed_at ? ` · ${formatDateTime(confirmation.reviewed_at)}` : ''}
-                              </p>
-                              {confirmation.note && <p className="muted small">{confirmation.note}</p>}
-                            </div>
-                          )}
-                          <section className="chain-review-box" aria-label="攻击链节点人工复核">
-                            <h4>人工复核此节点</h4>
-                            <p className="muted small">确认或驳回会写入当前缺陷的攻击链记录，并立即刷新上方统计。</p>
-                            <div className="chain-review-fields">
-                              <label>
-                                复核人
-                                <input type="text" value={reviewer} onChange={(e) => setReviewer(e.target.value)} placeholder="例如：队员 B" maxLength={80} />
-                              </label>
-                              <label>
-                                复核备注
-                                <input type="text" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} placeholder="可选：写明依据或待补充事项" maxLength={500} />
-                              </label>
-                            </div>
-                            {reviewError && <p className="form-error" role="alert">{reviewError}</p>}
-                            {reviewSuccess && <p className="form-success" role="status">{reviewSuccess}</p>}
-                            <div className="chain-review-actions">
-                              <button type="button" className="btn btn-primary" disabled={reviewing} onClick={() => void submitChainReview(activeNode.id, 'confirmed')}>{reviewing ? '提交中…' : '确认成立'}</button>
-                              <button type="button" className="btn" disabled={reviewing} onClick={() => void submitChainReview(activeNode.id, 'rejected')}>驳回推断</button>
-                              <button type="button" className="btn" disabled={reviewing || confirmation.status === 'pending'} onClick={() => void submitChainReview(activeNode.id, 'pending')}>重置待核</button>
-                            </div>
-                          </section>
-                        </aside>
-                      </div>
-                    )
-                  })()}
-                </AsyncBoundary>
-              </section>
-            )}
-
-            {data.length > PAGE_SIZE && (
+            {filteredFindings.length > PAGE_SIZE && (
               <nav className="findings-pagination" aria-label="缺陷列表分页" data-testid="findings-pagination">
                 <span className="findings-pagination-summary" aria-live="polite">
-                  第 {rangeStart}–{rangeEnd} 条，共 {findings.length} 条 · 每页 {PAGE_SIZE} 条
+                  第 {rangeStart}–{rangeEnd} 条，共 {filteredFindings.length} 条 · 每页 {PAGE_SIZE} 条
                 </span>
                 <div className="findings-pagination-controls">
                   <button
@@ -490,6 +498,185 @@ export default function FindingsPage() {
           )}
         </AsyncBoundary>
       </section>
+
+      {state.phase === 'ready' && selected && (
+        <section ref={chainPanelRef} id="finding-details" className="finding-chain-panel" data-testid="chain-panel" aria-label="攻击链详情">
+          <div className="finding-chain-head">
+            <div>
+              <span className="eyebrow">攻击链详情</span>
+              <h3>{findings.find((item) => item.id === selected)?.title || '当前缺陷'}</h3>
+            </div>
+            <button type="button" className="btn finding-chain-close" onClick={resetInspector} aria-label="关闭攻击链详情">
+              <X size={14} aria-hidden="true" /> 收起攻击链
+            </button>
+          </div>
+          {chain.refreshError && (
+            <p className="form-error" role="alert">
+              刷新攻击链失败：{chain.refreshError.message}
+              <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={chain.retry}>重试</button>
+            </p>
+          )}
+          <AsyncBoundary state={chain.state} onRetry={chain.retry} loading={<ChainDrawerSkeleton />}>
+            {(detail) => !detail ? null : (() => {
+              const activeNode = detail.chain.find((node) => node.id === selectedNodeId)
+                ?? detail.chain.find((node) => node.evidence.event_ids.length > 0)
+                ?? detail.chain[0]
+              if (!activeNode) return null
+              const observedCount = detail.chain.filter((node) => (node.basis ?? (node.evidence.event_ids.length > 0 ? 'observed' : 'inferred')) === 'observed').length
+              const summary = detail.chain_summary ?? {
+                nodes: detail.chain.length,
+                observed: observedCount,
+                inferred: detail.chain.length - observedCount,
+                confirmed: detail.chain.filter((node) => node.confirmation?.status === 'confirmed').length,
+                rejected: detail.chain.filter((node) => node.confirmation?.status === 'rejected').length,
+                confidence: detail.chain.length ? Math.min(...detail.chain.map((node) => node.confidence ?? 0.35)) : 0,
+                note: '链路置信度取各节点最低值；inferred 节点只表示推论，不能当作攻击成功证据',
+              }
+              const confirmation = activeNode.confirmation ?? { status: 'pending' as const, reviewed_by: null, reviewed_at: null, note: '' }
+              const activeObserved = (activeNode.basis ?? (activeNode.evidence.event_ids.length > 0 ? 'observed' : 'inferred')) === 'observed'
+              const activeConfidence = activeNode.confidence ?? (activeObserved ? 0.95 : 0.35)
+              return (
+                <div className="attack-explorer">
+                  <section className="attack-canvas" aria-label="攻击链节点图">
+                    <div className="attack-summary">
+                      <div><span>风险等级</span><SeverityTag v={detail.severity} /></div>
+                      <div><span>实际观测节点</span><strong>{summary.observed}</strong></div>
+                      <div><span>推断节点</span><strong>{summary.inferred}</strong></div>
+                      <div><span>人工确认</span><strong>{summary.confirmed}</strong></div>
+                      <div><span>人工驳回</span><strong>{summary.rejected}</strong></div>
+                      <div><span>链路置信度</span><strong>{Math.round(summary.confidence * 100)}%</strong></div>
+                    </div>
+                    <div className="attack-graph">
+                      {detail.chain.map((node, index) => {
+                        const observed = (node.basis ?? (node.evidence.event_ids.length > 0 ? 'observed' : 'inferred')) === 'observed'
+                        const reviewState = node.confirmation?.status
+                        return (
+                          <div className="attack-node-wrap" key={node.id}>
+                            <button
+                              type="button"
+                              className={`chain-node attack-node ${observed ? 'observed' : 'inferred'}${activeNode.id === node.id ? ' active' : ''}${reviewState === 'confirmed' ? ' confirmed' : reviewState === 'rejected' ? ' rejected' : ''}`}
+                              onClick={() => selectNode(node.id)}
+                              aria-pressed={activeNode.id === node.id}
+                            >
+                              <span className="chain-index">{index + 1}</span>
+                              <span className="chain-kind">{KIND_LABEL[node.kind] || node.kind}</span>
+                              <strong>{node.label}</strong>
+                              <small>
+                                {observed ? '实际事件' : '推断关系'}
+                                {reviewState === 'confirmed' ? ' · 已确认' : reviewState === 'rejected' ? ' · 已驳回' : ''}
+                              </small>
+                            </button>
+                            {index < detail.chain.length - 1 && (
+                              <span className={`attack-link ${observed ? 'observed' : 'inferred'}`} aria-hidden="true" />
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                    <div className="attack-legend">
+                      <span><i className="solid" />实线：有事件证据</span>
+                      <span><i className="dashed" />虚线：推断关系，不代表已经发生</span>
+                      <span>{summary.note}</span>
+                    </div>
+                  </section>
+
+                  <aside className="attack-node-evidence">
+                    <div className="attack-node-evidence-head">
+                      <span className="detail-label">{KIND_LABEL[activeNode.kind] || activeNode.kind}</span>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <span className={`tag ${activeObserved ? 'tag-success' : 'tag-warning'}`}>
+                          {activeObserved ? '实际观测' : '推断'}
+                        </span>
+                        {confirmation.status !== 'pending' && (
+                          <span className={`tag ${confirmation.status === 'confirmed' ? 'tag-success' : 'tag-warning'}`}>
+                            {confirmation.status === 'confirmed' ? '已确认' : '已驳回'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <h3>{activeNode.label}</h3>
+                    <p>{activeNode.detail}</p>
+                    <dl className="attack-node-facts">
+                      <div><dt>判定依据</dt><dd>{activeObserved ? '有可回指的轨迹事件' : '根据用例与上下文推断，未观测到直接事件'}</dd></div>
+                      <div><dt>节点置信度</dt><dd>{Math.round(activeConfidence * 100)}%</dd></div>
+                    </dl>
+                    {activeNode.unknowns && activeNode.unknowns.length > 0 && (
+                      <div className="attack-node-unknowns">
+                        <strong>尚待确认</strong>
+                        <ul>{activeNode.unknowns.map((item) => <li key={item}>{item}</li>)}</ul>
+                      </div>
+                    )}
+                    {activeNode.evidence.event_ids.length > 0 ? (
+                      <div style={{ display: 'grid', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <Link
+                            className="evidence-link"
+                            to={`/runs?${new URLSearchParams({ run: activeNode.evidence.run_id, case: activeNode.evidence.case_id, events: activeNode.evidence.event_ids.join(',') })}`}
+                            data-testid="evidence-link"
+                            style={{ flex: 1 }}
+                          >
+                            共 {activeNode.evidence.event_ids.length} 个关联事件 · 查看轨迹 <ArrowUpRight size={14} aria-hidden="true" />
+                          </Link>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '4px 10px', fontSize: 12 }}
+                            onClick={() => setShowAllEvents((v) => !v)}
+                          >
+                            {showAllEvents ? '收起编号' : '展开编号'}
+                          </button>
+                        </div>
+                        {showAllEvents && (
+                          <div className="mono small" style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(15,23,42,.04)', wordBreak: 'break-all', lineHeight: 1.5 }}>
+                            {activeNode.evidence.event_ids.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="evidence-inferred">推断节点 · 没有可直接回指的事件</span>
+                    )}
+                    <div className="attack-node-meta">
+                      <span>运行 <b className="mono">{detail.evidence.run_id}</b></span>
+                      <span>用例 <b className="mono">{detail.evidence.case_id}</b></span>
+                    </div>
+                    {confirmation.status !== 'pending' && (
+                      <div className="attack-node-confirmation">
+                        <strong>{confirmation.status === 'confirmed' ? '人工确认记录' : '人工驳回记录'}</strong>
+                        <p>
+                          {confirmation.reviewed_by || '未填写复核人'}
+                          {confirmation.reviewed_at ? ` · ${formatDateTime(confirmation.reviewed_at)}` : ''}
+                        </p>
+                        {confirmation.note && <p className="muted small">{confirmation.note}</p>}
+                      </div>
+                    )}
+                    <section className="chain-review-box" aria-label="攻击链节点人工复核">
+                      <h4>人工复核此节点</h4>
+                      <p className="muted small">确认或驳回会写入当前缺陷的攻击链记录，并立即刷新上方统计。</p>
+                      <div className="chain-review-fields">
+                        <label>
+                          复核人
+                          <input type="text" value={reviewer} onChange={(e) => setReviewer(e.target.value)} placeholder="例如：队员 B" maxLength={80} />
+                        </label>
+                        <label>
+                          复核备注
+                          <input type="text" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} placeholder="可选：写明依据或待补充事项" maxLength={500} />
+                        </label>
+                      </div>
+                      {reviewError && <p className="form-error" role="alert">{reviewError}</p>}
+                      {reviewSuccess && <p className="form-success" role="status">{reviewSuccess}</p>}
+                      <div className="chain-review-actions">
+                        <button type="button" className="btn btn-primary" disabled={reviewing} onClick={() => void submitChainReview(activeNode.id, 'confirmed')}>{reviewing ? '提交中…' : '确认成立'}</button>
+                        <button type="button" className="btn" disabled={reviewing} onClick={() => void submitChainReview(activeNode.id, 'rejected')}>驳回推断</button>
+                        <button type="button" className="btn" disabled={reviewing || confirmation.status === 'pending'} onClick={() => void submitChainReview(activeNode.id, 'pending')}>重置待核</button>
+                      </div>
+                    </section>
+                  </aside>
+                </div>
+              )
+            })()}
+          </AsyncBoundary>
+        </section>
+      )}
     </div>
   )
 }

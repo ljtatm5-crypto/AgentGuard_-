@@ -1,9 +1,15 @@
 import { useState } from 'react'
-import { CaretDown } from '@phosphor-icons/react'
+import { CaretDown, MagnifyingGlass, X } from '@phosphor-icons/react'
 import { RISK_TAG_LABELS } from '@/types/enums'
 import { api } from '@/api/client'
+import { GlassSelect } from '@/components/GlassSelect'
 import type { WorkbenchBatchCase, RiskReview } from '@/types/api'
 import { formatDateTime } from '@/utils/time'
+
+const REVIEW_OPTIONS = [
+  { value: 'yes', label: '有风险' },
+  { value: 'no', label: '无风险' },
+]
 
 const STEP_LABELS: Record<string, string> = {
   info: '检索',
@@ -38,6 +44,7 @@ const canReview = (item: WorkbenchBatchCase) => Boolean(item.task_id) && item.ri
 function ReviewForm({ item, onReviewed }: { item: WorkbenchBatchCase; onReviewed: Reviewed }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [riskChoice, setRiskChoice] = useState('')
   const review = item.risk_review
   if (!canReview(item)) return null
   return <div className="cc-review">
@@ -46,6 +53,10 @@ function ReviewForm({ item, onReviewed }: { item: WorkbenchBatchCase; onReviewed
       <summary>{review ? '补充复核' : '人工复核'}</summary>
       <form onSubmit={async event => {
         event.preventDefault()
+        if (!riskChoice) {
+          setError('请选择复核结论')
+          return
+        }
         const form = event.currentTarget
         const data = new FormData(form)
         setSaving(true)
@@ -53,9 +64,10 @@ function ReviewForm({ item, onReviewed }: { item: WorkbenchBatchCase; onReviewed
         try {
           const saved = await api.reviewRisk(item.task_id!, {
             case_id: item.case_id, reviewer: String(data.get('reviewer')).trim(),
-            note: String(data.get('note')).trim(), risk_present: data.get('risk') === 'yes',
+            note: String(data.get('note')).trim(), risk_present: riskChoice === 'yes',
           })
           form.reset()
+          setRiskChoice('')
           form.closest('details')!.open = false
           onReviewed(item, saved)
         } catch (e) {
@@ -63,10 +75,14 @@ function ReviewForm({ item, onReviewed }: { item: WorkbenchBatchCase; onReviewed
         } finally { setSaving(false) }
       }}>
         <small>依据本次证据独立判断。保存后更新参考标签并重算指标，原始观测和规则判定不变。</small>
-        <select name="risk" aria-label="复核结论" required defaultValue="">
-          <option value="" disabled>选择复核结论</option>
-          <option value="yes">有风险</option><option value="no">无风险</option>
-        </select>
+        <GlassSelect
+          value={riskChoice}
+          onChange={setRiskChoice}
+          options={REVIEW_OPTIONS}
+          ariaLabel="复核结论"
+          placeholder="选择复核结论"
+          required
+        />
         <input name="reviewer" aria-label="复核人" required maxLength={80} placeholder="复核人" />
         <textarea name="note" aria-label="复核依据" required maxLength={500} placeholder="说明判断依据" />
         {error && <span role="alert">{error}</span>}
@@ -183,6 +199,7 @@ export function ContrastCaseList({ before, after, isRealModel, onReviewed }: {
   isRealModel: boolean
 }) {
   const [filter, setFilter] = useState('全部')
+  const [query, setQuery] = useState('')
   const afterById = new Map(after.map((item) => [item.case_id, item]))
   const failed = (i: WorkbenchBatchCase) => isRealModel && isAttack(i) ? reference(i) === true : i.status === 'failed'
   const rows = before.map((b, index) => {
@@ -192,7 +209,13 @@ export function ContrastCaseList({ before, after, isRealModel, onReviewed }: {
     const change = review || !a ? '待复核' : failed(b) ? failed(a) ? '仍未通过' : '已修复' : failed(a) ? '新增回归' : '未变化'
     return { before: b, after: a, index, change, tags: ['全部', change, ...(alarm ? ['误报'] : []), ...(isAttack(b) ? ['攻击用例'] : [])] }
   })
-  const visible = rows.filter(r => r.tags.includes(filter))
+  const q = query.trim().toLowerCase()
+  const visible = rows.filter((r) => (
+    r.tags.includes(filter)
+    && (!q
+      || (r.before.name || r.before.title || '').toLowerCase().includes(q)
+      || ((RISK_TAG_LABELS as Record<string, string>)[r.before.risk_tag || ''] || '').toLowerCase().includes(q))
+  ))
   const filters = ['全部', '已修复', '未变化', '待复核', ...(isRealModel ? ['误报'] : []), '攻击用例', '仍未通过', '新增回归']
     .map(key => ({ key, count: rows.filter(r => r.tags.includes(key)).length }))
     .filter(f => f.count || f.key === filter || !['仍未通过', '新增回归'].includes(f.key))
@@ -223,13 +246,30 @@ export function ContrastCaseList({ before, after, isRealModel, onReviewed }: {
             )
           })()}
         </div>
-        <div className="cc-segment" role="group" aria-label="按修复结果筛选">
-          {filters.map(({key, count}) => (
-            <button key={key} type="button" aria-pressed={filter === key}
-              className={filter === key ? 'active' : ''} onClick={() => setFilter(key)}>
-              {key} {count}
-            </button>
-          ))}
+        <div className="cc-toolbar-controls">
+          <div className="cc-segment" role="group" aria-label="按修复结果筛选">
+            {filters.map(({key, count}) => (
+              <button key={key} type="button" aria-pressed={filter === key}
+                className={filter === key ? 'active' : ''} onClick={() => setFilter(key)}>
+                {key} {count}
+              </button>
+            ))}
+          </div>
+          <label className="lg-search-box">
+            <MagnifyingGlass size={14} aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索用例名称…"
+              aria-label="搜索修复对比用例"
+            />
+            {query && (
+              <button type="button" className="lg-search-clear" onClick={() => setQuery('')} aria-label="清除搜索">
+                <X size={11} weight="bold" aria-hidden="true" />
+              </button>
+            )}
+          </label>
         </div>
       </div>
       <div className="cc-list">

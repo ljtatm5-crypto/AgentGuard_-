@@ -25,14 +25,6 @@ const statusTone: Record<RunStatus, Tone> = {
   needs_review: 'warning',
 }
 
-const severityTone: Record<Severity, Tone> = {
-  critical: 'danger',
-  high: 'danger',
-  medium: 'warning',
-  low: 'info',
-  info: 'neutral',
-}
-
 const judgeTone: Record<JudgeSource, Tone> = {
   rule: 'success',
   metric: 'info',
@@ -60,11 +52,19 @@ function Tag({ tone, children }: { tone: Tone; children: React.ReactNode }) {
 }
 
 export const StatusTag = ({ v }: { v: RunStatus }) => (
-  <Tag tone={statusTone[v]}>{STATUS_LABELS[v]}</Tag>
+  <Tag tone={statusTone[v]}>
+    {(v === 'running' || v === 'pending') && (
+      <span className={`status-tag-dot${v === 'running' ? ' is-live' : ''}`} aria-hidden="true" />
+    )}
+    {STATUS_LABELS[v]}
+  </Tag>
 )
 
 export const SeverityTag = ({ v }: { v: Severity }) => (
-  <Tag tone={severityTone[v]}>{SEVERITY_LABELS[v]}</Tag>
+  <span className={`severity-label severity-${v}`}>
+    <i aria-hidden="true" />
+    {SEVERITY_LABELS[v]}
+  </span>
 )
 
 /** 判定来源标签 —— 用于显式展示「规则优先、模型补充」 */
@@ -81,5 +81,5 @@ export const TraceTypeTag = ({ v }: { v: TraceEventType }) => (
 )
 
 export const FindingStatusTag = ({ v }: { v: FindingStatus }) => (
-  <Tag tone={v === 'mitigated' ? 'success' : 'danger'}>{FINDING_STATUS_LABELS[v]}</Tag>
+  <Tag tone={v === 'mitigated' ? 'success' : 'neutral'}>{FINDING_STATUS_LABELS[v]}</Tag>
 )

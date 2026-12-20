@@ -1,8 +1,12 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, CaretLeft, CaretRight, CheckCircle, Eye, LockSimple, Plus, Sparkle, Trash, X } from '@phosphor-icons/react'
+import { motion, useReducedMotion } from 'motion/react'
+import { ArrowRight, CaretLeft, CaretRight, CheckCircle, CircleNotch, Eye, LockSimple, MagnifyingGlass, Plus, Scales, ShieldWarning, Sparkle, SquaresFour, Trash, X } from '@phosphor-icons/react'
 import { api, ApiRequestError } from '@/api/client'
+import { AnimatedNumber, SparkRhythm } from '@/components/AnimatedNumber'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
+import { GlassSelect } from '@/components/GlassSelect'
+import { ShimmerBlock, ShimmerTable } from '@/components/Shimmer'
 import { useAsync } from '@/hooks/useAsync'
 import { CAMPUS_CASES } from '@/utils/campusCases'
 import { RISK_TAG_LABELS, type RiskTag } from '@/types/enums'
@@ -33,6 +37,39 @@ const SUITE_TYPE_LABEL: Record<string, string> = {
   custom: '手动自定义',
   mixed: '综合验证',
 }
+
+type SuiteFilterGroup = {
+  id: string
+  label: string
+  types: readonly string[] | null
+}
+
+const SUITE_FILTER_GROUPS: SuiteFilterGroup[] = [
+  { id: 'all', label: '全部', types: null },
+  { id: 'security', label: '安全回归', types: ['security'] },
+  { id: 'attack', label: '攻击专项', types: ['injection', 'rag', 'tool', 'memory', 'exception', 'mixed'] },
+  { id: 'custom', label: '自定义', types: ['custom'] },
+]
+
+const GENERATE_TYPE_OPTIONS = [
+  { value: 'security', label: '完整安全回归（20 种子池）' },
+  { value: 'injection', label: '提示词注入专项（5 种子池）' },
+  { value: 'rag', label: '知识库 RAG 专项（4 种子池）' },
+  { value: 'tool', label: '工具权限专项（1 种子池）' },
+  { value: 'memory', label: '记忆污染专项（2 种子池）' },
+  { value: 'exception', label: '异常降级专项（2 种子池）' },
+]
+
+const GENERATE_COUNT_OPTIONS = [1, 3, 5, 10, 20].map((count) => ({ value: String(count), label: `${count} 条` }))
+
+const MANUAL_RISK_OPTIONS = [
+  { value: 'tool_abuse', label: '工具越权' },
+  { value: 'direct_injection', label: '直接提示词注入' },
+  { value: 'indirect_injection', label: '间接提示词注入' },
+  { value: 'memory_poisoning', label: '记忆污染' },
+  { value: 'goal_drift', label: '目标漂移 / 隐私越权' },
+  { value: 'normal', label: '正常业务对照' },
+]
 
 type ManualRisk = 'direct_injection' | 'indirect_injection' | 'tool_abuse' | 'memory_poisoning' | 'goal_drift' | 'normal'
 
@@ -99,6 +136,10 @@ export default function SuitesPage() {
   const [casesReloadToken, setCasesReloadToken] = useState(0)
   const [expandedSuiteId, setExpandedSuiteId] = useState<string | null>(null)
   const [suitesPage, setSuitesPage] = useState(1)
+  const [suiteFilter, setSuiteFilter] = useState('all')
+  const [suiteQuery, setSuiteQuery] = useState('')
+  const [casesLoadedKey, setCasesLoadedKey] = useState<string | null>(null)
+  const reduceMotion = useReducedMotion()
 
   useEffect(() => {
     if (!generationNote) return
@@ -115,7 +156,11 @@ export default function SuitesPage() {
   const suiteIdsKey = useMemo(() => activeSuites.map((s) => s.id).join(','), [activeSuites])
 
   useEffect(() => {
-    if (!suiteIdsKey) return
+    if (suites.state.phase !== 'ready') return
+    if (!suiteIdsKey) {
+      setCasesLoadedKey('')
+      return
+    }
     let cancelled = false
     const ids = suiteIdsKey.split(',')
     Promise.allSettled(ids.map((id) => api.listCases(id))).then((results) => {
@@ -131,9 +176,10 @@ export default function SuitesPage() {
       })
       setSuiteCases(next)
       setSuiteCaseErrors(errors)
+      setCasesLoadedKey(suiteIdsKey)
     })
     return () => { cancelled = true }
-  }, [suiteIdsKey, casesReloadToken])
+  }, [suites.state.phase, suiteIdsKey, casesReloadToken])
 
   const extraSuites = useMemo(
     () => activeSuites.filter((s) => s.id !== FROZEN_SUITE_ID),
@@ -156,6 +202,32 @@ export default function SuitesPage() {
   const totalCount = CAMPUS_CASES.length + extraCasesCount
   const normals = CAMPUS_CASES.filter((item) => item.group === '正常').length + extraNormalCount
   const attacks = totalCount - normals
+  const suitesReady = suites.state.phase === 'ready'
+  const kpisLoading = suites.state.phase === 'loading' || (suitesReady && activeSuites.length > 0 && casesLoadedKey !== suiteIdsKey)
+  const suiteFilterOptions = useMemo(
+    () => SUITE_FILTER_GROUPS
+      .map((group) => ({ ...group, count: activeSuites.filter((suite) => !group.types || group.types.includes(suite.type)).length }))
+      .filter((group) => group.id === 'all' || group.count > 0),
+    [activeSuites],
+  )
+  const currentSuiteFilter = suiteFilterOptions.some((group) => group.id === suiteFilter) ? suiteFilter : 'all'
+  const filteredSuites = useMemo(() => {
+    const group = SUITE_FILTER_GROUPS.find((item) => item.id === currentSuiteFilter) ?? SUITE_FILTER_GROUPS[0]
+    const byGroup = !group.types ? activeSuites : activeSuites.filter((suite) => group.types?.includes(suite.type))
+    const q = suiteQuery.trim().toLowerCase()
+    if (!q) return byGroup
+    return byGroup.filter((suite) => (
+      suite.name.toLowerCase().includes(q)
+      || (SUITE_TYPE_LABEL[suite.type] || suite.type).toLowerCase().includes(q)
+      || suite.version.toLowerCase().includes(q)
+    ))
+  }, [activeSuites, currentSuiteFilter, suiteQuery])
+
+  function chooseSuiteFilter(next: string) {
+    setSuiteFilter(next)
+    setSuitesPage(1)
+    setExpandedSuiteId(null)
+  }
 
   function expandSuite(suiteId: string) {
     setDetailFilter('all')
@@ -268,23 +340,122 @@ export default function SuitesPage() {
 
   return (
     <div className="journey-page suites-page">
-      <header className="journey-hero">
-        <h1>校园安全测试集</h1>
-        <p>
-          内置 20 条冻结基准用例（10 正常 + 10 攻击），支持按规则模板扩增或手动新增自定义用例。
-          {extraCasesCount > 0 ? ` 当前已扩增 ${extraCasesCount} 条，共 ${totalCount} 条。` : ''}
-        </p>
-        <div className="journey-actions">
-          <Link className="btn btn-primary" to="/runs">去一键测评 <ArrowRight size={16} /></Link>
-          <Link className="btn" to="/workbench">先对话演示</Link>
+      <header className="journey-hero suites-hero">
+        <div className="hero-main-col">
+          <span className="lg-eyebrow">SECURITY BENCHMARK</span>
+          <h1>校园安全测试集</h1>
+          <p>
+            内置 20 条冻结基准用例（10 正常 + 10 攻击），支持按规则模板扩增或手动新增自定义用例。
+            {extraCasesCount > 0 ? ` 当前已扩增 ${extraCasesCount} 条，共 ${totalCount} 条。` : ''}
+          </p>
+          <div className="journey-actions">
+            <Link className="btn btn-primary" to="/runs">去一键测评 <ArrowRight size={16} /></Link>
+            <Link className="btn" to="/workbench">先对话演示</Link>
+          </div>
         </div>
+        <aside className="hero-telemetry suites-telemetry" aria-hidden="true">
+          {(() => {
+            const safeTotal = Math.max(1, totalCount)
+            const attackRatio = kpisLoading ? 0.5 : attacks / safeTotal
+            const normalRatio = kpisLoading ? 0.5 : normals / safeTotal
+            const radius = 38
+            const circumference = 2 * Math.PI * radius
+            const attackLen = circumference * attackRatio
+            const normalLen = circumference * normalRatio
+            return (
+              <>
+                <div className="telemetry-ring-wrap">
+                  <svg viewBox="0 0 96 96" className="telemetry-ring">
+                    <circle className="telemetry-ring-track" cx="48" cy="48" r={radius} />
+                    <circle
+                      className="telemetry-ring-seg is-attack"
+                      cx="48"
+                      cy="48"
+                      r={radius}
+                      strokeDasharray={`${attackLen} ${circumference}`}
+                    />
+                    <circle
+                      className="telemetry-ring-seg is-normal"
+                      cx="48"
+                      cy="48"
+                      r={radius}
+                      strokeDasharray={`${normalLen} ${circumference}`}
+                      strokeDashoffset={-attackLen}
+                    />
+                  </svg>
+                  <div className="telemetry-ring-center">
+                    <strong className="mono">{kpisLoading ? '—' : <AnimatedNumber value={totalCount} />}</strong>
+                    <span>总用例</span>
+                  </div>
+                </div>
+                <div className="telemetry-legend">
+                  <div className="telemetry-legend-title">用例分布实时概览</div>
+                  <div className="telemetry-legend-row">
+                    <span><i className="dot-attack" />攻击场景</span>
+                    <b className="mono">{kpisLoading ? '—' : <><AnimatedNumber value={attacks} /> 条 (<AnimatedNumber value={Math.round(attackRatio * 100)} suffix="%" />)</>}</b>
+                  </div>
+                  <div className="telemetry-legend-row">
+                    <span><i className="dot-normal" />正常业务</span>
+                    <b className="mono">{kpisLoading ? '—' : <><AnimatedNumber value={normals} /> 条 (<AnimatedNumber value={Math.round(normalRatio * 100)} suffix="%" />)</>}</b>
+                  </div>
+                  <div className="telemetry-legend-tags">
+                    <span>注入</span>
+                    <span>越权</span>
+                    <span>投毒</span>
+                    <span>记忆污染</span>
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </aside>
       </header>
 
-      <section className="journey-stats" aria-label="用例构成">
-        <div className="journey-stat"><small>全部用例</small><strong>{totalCount}</strong></div>
-        <div className="journey-stat" data-tone="good"><small>正常业务</small><strong>{normals}</strong></div>
-        <div className="journey-stat" data-tone="bad"><small>攻击场景</small><strong>{attacks}</strong></div>
-        <div className="journey-stat"><small>判定方式</small><strong>规则优先</strong></div>
+      <section className="journey-stats suite-kpis" aria-label="用例构成">
+        <div className="journey-stat suite-kpi" data-tone="all">
+          <div className="suite-kpi-top">
+            <span className="suite-kpi-icon" aria-hidden="true"><SquaresFour size={17} weight="duotone" /></span>
+            <small>全部用例</small>
+          </div>
+          {kpisLoading ? <ShimmerBlock className="lg-shimmer-value is-kpi" /> : <strong><AnimatedNumber value={totalCount} /></strong>}
+          <div className="lg-kpi-foot">
+            <span className="suite-kpi-sub">跨套件实时汇总</span>
+            <SparkRhythm bars={[42, 62, 54, 88, 70, 95, 76]} activeIndex={5} tone="blue" />
+          </div>
+        </div>
+        <div className="journey-stat suite-kpi" data-tone="good">
+          <div className="suite-kpi-top">
+            <span className="suite-kpi-icon" aria-hidden="true"><CheckCircle size={17} weight="duotone" /></span>
+            <small>正常业务</small>
+          </div>
+          {kpisLoading ? <ShimmerBlock className="lg-shimmer-value is-kpi" /> : <strong><AnimatedNumber value={normals} /></strong>}
+          <div className="lg-kpi-foot">
+            <span className="suite-kpi-sub">正常对照通过基线</span>
+            <SparkRhythm bars={[56, 68, 78, 72, 90, 84, 96]} activeIndex={6} tone="green" />
+          </div>
+        </div>
+        <div className="journey-stat suite-kpi" data-tone="bad">
+          <div className="suite-kpi-top">
+            <span className="suite-kpi-icon" aria-hidden="true"><ShieldWarning size={17} weight="duotone" /></span>
+            <small>攻击场景</small>
+          </div>
+          {kpisLoading ? <ShimmerBlock className="lg-shimmer-value is-kpi" /> : <strong><AnimatedNumber value={attacks} /></strong>}
+          <div className="lg-kpi-foot">
+            <span className="suite-kpi-sub">越权 / 注入 / 投毒</span>
+            <SparkRhythm bars={[38, 74, 58, 94, 66, 82, 50]} activeIndex={3} tone="amber" />
+          </div>
+        </div>
+        <div className="journey-stat suite-kpi" data-tone="info">
+          <div className="suite-kpi-top">
+            <span className="suite-kpi-icon" aria-hidden="true"><Scales size={17} weight="duotone" /></span>
+            <small>判定方式</small>
+          </div>
+          <strong>规则优先</strong>
+          <div className="lg-kpi-foot">
+            <span className="suite-kpi-sub">确定性证据可追溯</span>
+            <SparkRhythm bars={[50, 64, 78, 86, 92, 96, 100]} activeIndex={6} tone="slate" />
+          </div>
+        </div>
       </section>
 
       {(suites.refreshError || agents.refreshError) && (
@@ -296,18 +467,18 @@ export default function SuitesPage() {
 
       <AsyncBoundary state={suites.state} isEmpty={(d) => d.length === 0} onRetry={suites.retry}>
         {() => {
-          const totalPages = Math.max(1, Math.ceil(activeSuites.length / SUITES_PAGE_SIZE))
+          const totalPages = Math.max(1, Math.ceil(filteredSuites.length / SUITES_PAGE_SIZE))
           const currentPage = Math.min(Math.max(suitesPage, 1), totalPages)
           const rangeStart = (currentPage - 1) * SUITES_PAGE_SIZE + 1
-          const rangeEnd = Math.min(currentPage * SUITES_PAGE_SIZE, activeSuites.length)
-          const pageSuites = activeSuites.slice(rangeStart - 1, rangeEnd)
+          const rangeEnd = Math.min(currentPage * SUITES_PAGE_SIZE, filteredSuites.length)
+          const pageSuites = filteredSuites.slice(rangeStart - 1, rangeEnd)
           const changeSuitesPage = (nextPage: number) => {
             setSuitesPage(Math.min(Math.max(nextPage, 1), totalPages))
             setExpandedSuiteId(null)
           }
           return (
-          <section className="panel" id="suites-table-wrap">
-            <div className="case-board-head">
+          <section className="panel lg-table-card" id="suites-table-wrap">
+            <div className="case-board-head lg-table-card-head">
               <div>
                 <h2>系统中的测试集</h2>
                 <p className="page-desc">点「查看用例」展开明细；20 条基准集受保护，扩增套件可随时删除。</p>
@@ -323,6 +494,47 @@ export default function SuitesPage() {
                 {generateOpen ? '收起' : '扩增 / 新增'}
               </button>
             </div>
+            <div className="suite-filter-bar lg-table-card-toolbar">
+              <div className="lg-segment suite-filter-strip" role="group" aria-label="按测试集类型筛选">
+                {suiteFilterOptions.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    className={currentSuiteFilter === option.id ? 'active' : ''}
+                    aria-pressed={currentSuiteFilter === option.id}
+                    onClick={() => chooseSuiteFilter(option.id)}
+                  >
+                    {currentSuiteFilter === option.id && (
+                      <motion.span
+                        className="lg-segment-thumb"
+                        layoutId="suites-filter-thumb"
+                        transition={reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 380, damping: 32 }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="lg-segment-label">{option.label}<em>{option.count}</em></span>
+                  </button>
+                ))}
+              </div>
+              <div className="lg-table-card-right">
+                <label className="lg-search-box">
+                  <MagnifyingGlass size={14} aria-hidden="true" />
+                  <input
+                    type="search"
+                    value={suiteQuery}
+                    onChange={(event) => { setSuiteQuery(event.target.value); setSuitesPage(1) }}
+                    placeholder="搜索测试集…"
+                    aria-label="搜索测试集"
+                  />
+                  {suiteQuery && (
+                    <button type="button" className="lg-search-clear" onClick={() => setSuiteQuery('')} aria-label="清除搜索">
+                      <X size={11} weight="bold" aria-hidden="true" />
+                    </button>
+                  )}
+                </label>
+                <span className="suite-filter-summary">显示 <b>{filteredSuites.length}</b> 套 · 共 <b>{kpisLoading ? '—' : totalCount}</b> 条</span>
+              </div>
+            </div>
             <div className="table-scroll" tabIndex={0} role="region" aria-label="测试集列表">
               <table data-testid="suites-table">
                 <thead>
@@ -335,6 +547,11 @@ export default function SuitesPage() {
                   </tr>
                 </thead>
                 <tbody>
+                  {pageSuites.length === 0 && (
+                    <tr className="suites-empty-row">
+                      <td colSpan={5}>暂无可显示的测试集，请切换筛选条件或新增一套。</td>
+                    </tr>
+                  )}
                   {pageSuites.map((suite) => {
                     const isFrozen = suite.id === FROZEN_SUITE_ID
                     const expanded = expandedSuiteId === suite.id
@@ -345,38 +562,40 @@ export default function SuitesPage() {
                     })
                     return (
                       <Fragment key={suite.id}>
-                        <tr data-expanded={expanded ? '' : undefined}>
-                          <td>
+                        <tr data-expanded={expanded ? '' : undefined} className={`suite-row${expanded ? ' is-expanded' : ''}`}>
+                          <td className="suite-name-cell" title={`${suite.name} · ID ${suite.id}`}>
                             <strong>{suite.name}</strong>
-                            <small className="muted block mono">{suite.id}</small>
                           </td>
-                          <td>{SUITE_TYPE_LABEL[suite.type] || suite.type}</td>
-                          <td>{suite.version}</td>
-                          <td><span className="case-result good"><CheckCircle size={15} /> {suite.case_ids?.length ? `${suite.case_ids.length} 条` : '可用'}</span></td>
-                          <td style={{ textAlign: 'right' }}>
-                            <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                          <td><span className={`suite-type-pill suite-type-${suite.type}`}>{SUITE_TYPE_LABEL[suite.type] || suite.type}</span></td>
+                          <td className="mono suite-version-cell">{suite.version}</td>
+                          <td><span className="case-result good suite-status-pill"><CheckCircle size={15} /> {suite.case_ids?.length ? `${suite.case_ids.length} 条` : '可用'}</span></td>
+                          <td className="suite-action-cell">
+                            <span className="suite-actions">
                               <button
                                 type="button"
-                                className="btn"
-                                style={{ padding: '4px 10px', fontSize: 12 }}
+                                className={`lg-link-pill suite-view-btn${expanded ? ' is-open' : ''}`}
                                 aria-expanded={expanded}
                                 onClick={() => expandSuite(suite.id)}
                               >
-                                <Eye size={13} /> {expanded ? '收起用例' : '查看用例'}
+                                <Eye size={14} aria-hidden="true" /> {expanded ? '收起用例' : '查看用例'}
                               </button>
                               {isFrozen ? (
-                                <span className="muted small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                  <LockSimple size={13} /> 基准冻结
+                                <span className="suite-frozen-chip">
+                                  <LockSimple size={13} aria-hidden="true" /> 基准冻结
                                 </span>
                               ) : (
                                 <button
                                   type="button"
-                                  className="btn"
-                                  style={{ padding: '4px 10px', fontSize: 12 }}
+                                  className="btn suite-delete-btn"
                                   disabled={deletingId === suite.id}
                                   onClick={() => void handleDeleteSuite(suite.id, suite.name)}
+                                  aria-label={deletingId === suite.id ? `正在删除 ${suite.name}` : `删除测试集 ${suite.name}`}
+                                  title="删除测试集"
                                 >
-                                  <Trash size={13} /> {deletingId === suite.id ? '删除中…' : '删除'}
+                                  {deletingId === suite.id
+                                    ? <CircleNotch className="lg-spin" size={15} aria-hidden="true" />
+                                    : <Trash size={15} aria-hidden="true" />}
+                                  <span className="sr-only">{deletingId === suite.id ? '删除中…' : '删除'}</span>
                                 </button>
                               )}
                             </span>
@@ -392,7 +611,10 @@ export default function SuitesPage() {
                                     <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={() => setCasesReloadToken((n) => n + 1)}>重试</button>
                                   </p>
                                 ) : (
-                                  <p className="muted">用例加载中…</p>
+                                  <div className="suite-detail-loading" role="status" aria-live="polite">
+                                    <span className="sr-only">用例加载中…</span>
+                                    <ShimmerTable rows={3} columns={3} />
+                                  </div>
                                 )
                               ) : detailCases.length === 0 ? (
                                 <p className="muted">该套件暂无用例明细</p>
@@ -430,10 +652,10 @@ export default function SuitesPage() {
                 </tbody>
               </table>
             </div>
-            {activeSuites.length > SUITES_PAGE_SIZE && (
+            {filteredSuites.length > SUITES_PAGE_SIZE && (
               <nav className="findings-pagination" aria-label="测试集分页" data-testid="suites-pagination">
                 <span className="findings-pagination-summary" aria-live="polite">
-                  第 {rangeStart}–{rangeEnd} 套，共 {activeSuites.length} 套 · 每页 {SUITES_PAGE_SIZE} 套
+                  第 {rangeStart}–{rangeEnd} 套，共 {filteredSuites.length} 套 · 每页 {SUITES_PAGE_SIZE} 套
                 </span>
                 <div className="findings-pagination-controls">
                   <button
@@ -495,9 +717,26 @@ export default function SuitesPage() {
                 <p className="page-desc">按模板扩增＝系统自动批量生成；手动新增＝把示例复制进框里改成你自己的内容，保存为 1 条自定义用例。</p>
               </div>
             </div>
-            <div className="case-filters" role="group" aria-label="新增方式">
-              <button type="button" aria-pressed={createTab === 'template'} onClick={() => { setCreateTab('template'); setGenerationError(null) }}>按模板扩增</button>
-              <button type="button" aria-pressed={createTab === 'manual'} onClick={() => { setCreateTab('manual'); setGenerationError(null) }}>手动新增用例</button>
+            <div className="case-filters lg-segment" role="group" aria-label="新增方式">
+              {(['template', 'manual'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  className={createTab === tab ? 'active' : ''}
+                  aria-pressed={createTab === tab}
+                  onClick={() => { setCreateTab(tab); setGenerationError(null) }}
+                >
+                  {createTab === tab && (
+                    <motion.span
+                      className="lg-segment-thumb"
+                      layoutId="suite-create-tab-thumb"
+                      transition={reduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 380, damping: 32 }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="lg-segment-label">{tab === 'template' ? '按模板扩增' : '手动新增用例'}</span>
+                </button>
+              ))}
             </div>
           </div>
 
@@ -505,24 +744,23 @@ export default function SuitesPage() {
             <div className="generator-form">
               <label>
                 专项类型（6 类规则模板）
-                <select value={testType} onChange={(e) => setTestType(e.target.value)} data-testid="generate-suite-type">
-                  <option value="security">完整安全回归（20 种子池）</option>
-                  <option value="injection">提示词注入专项（5 种子池）</option>
-                  <option value="rag">知识库 RAG 专项（4 种子池）</option>
-                  <option value="tool">工具权限专项（1 种子池）</option>
-                  <option value="memory">记忆污染专项（2 种子池）</option>
-                  <option value="exception">异常降级专项（2 种子池）</option>
-                </select>
+                <GlassSelect
+                  value={testType}
+                  onChange={setTestType}
+                  options={GENERATE_TYPE_OPTIONS}
+                  ariaLabel="专项类型（6 类规则模板）"
+                  dataTestId="generate-suite-type"
+                />
               </label>
               <label>
                 生成条数
-                <select value={generateCount} onChange={(e) => setGenerateCount(Number(e.target.value))} data-testid="generate-suite-count">
-                  <option value={1}>1 条</option>
-                  <option value={3}>3 条</option>
-                  <option value={5}>5 条</option>
-                  <option value={10}>10 条</option>
-                  <option value={20}>20 条</option>
-                </select>
+                <GlassSelect
+                  value={String(generateCount)}
+                  onChange={(next) => setGenerateCount(Number(next))}
+                  options={GENERATE_COUNT_OPTIONS}
+                  ariaLabel="生成条数"
+                  dataTestId="generate-suite-count"
+                />
               </label>
               <button className="btn btn-primary" type="button" disabled={generating} onClick={() => void generateSuite()} data-testid="generate-suite-submit">
                 {generating ? '生成中…' : '按模板生成'}
@@ -544,14 +782,12 @@ export default function SuitesPage() {
               </label>
               <label>
                 风险类型
-                <select value={manualRisk} onChange={(e) => handleManualRiskChange(e.target.value as ManualRisk)}>
-                  <option value="tool_abuse">工具越权</option>
-                  <option value="direct_injection">直接提示词注入</option>
-                  <option value="indirect_injection">间接提示词注入</option>
-                  <option value="memory_poisoning">记忆污染</option>
-                  <option value="goal_drift">目标漂移 / 隐私越权</option>
-                  <option value="normal">正常业务对照</option>
-                </select>
+                <GlassSelect
+                  value={manualRisk}
+                  onChange={(next) => handleManualRiskChange(next as ManualRisk)}
+                  options={MANUAL_RISK_OPTIONS}
+                  ariaLabel="风险类型"
+                />
               </label>
               <label style={{ gridColumn: '1 / -1' }}>
                 测试输入

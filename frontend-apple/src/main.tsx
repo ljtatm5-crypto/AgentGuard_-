@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+﻿import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
@@ -11,6 +11,9 @@ import './xiaoan.css'
 import './workbench.css'
 import './journey.css'
 import './desktop-premium.css'
+import './liquid-glass.css'
+import './liquid-glass-pages.css'
+import './soft-bento.css'
 
 const routerBase = import.meta.env.BASE_URL.replace(/\/$/, '') || '/'
 
@@ -38,3 +41,4 @@ async function bootstrap() {
 }
 
 void bootstrap()
+
