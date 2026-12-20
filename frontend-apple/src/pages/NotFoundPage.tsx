@@ -2,11 +2,10 @@ import { Link, useLocation } from 'react-router-dom'
 import { ArrowLeft, Compass, WarningCircle } from '@phosphor-icons/react'
 
 const SUGGESTIONS = [
-  { to: '/overview', label: '总览', hint: '查看测试统计、通过率与最近执行任务' },
-  { to: '/agents', label: 'Agent 工作台', hint: '资产总览、实时攻防与七阶段证据链' },
-  { to: '/test-suites', label: '测试集', hint: '查看 20 条 P0 审核用例与 AI 候选生成' },
-  { to: '/reports', label: '对照评测', hint: '查看双版本指标、20 条用例矩阵与七阶段 Diff' },
-  { to: '/findings', label: '攻击链路', hint: '查看攻击链节点、缺陷证据与回指定位' },
+  { to: '/workbench', label: '对话演示', hint: '一问一答，看清拦不拦' },
+  { to: '/runs', label: '一键测评', hint: '批量跑完并白话总结' },
+  { to: '/findings', label: '攻击链', hint: '定位问题与回溯证据' },
+  { to: '/reports', label: '对照报告', hint: '对比版本并导出报告' },
 ]
 
 /**
@@ -30,16 +29,15 @@ export default function NotFoundPage() {
         </span>
         <h1>没有找到这个页面</h1>
         <p className="page-desc">
-          地址 <code className="mono">{pathname}</code> 不在当前工作空间的导航范围内。
-          可能是链接已变更，或手动输入的路径有误。
+          地址 <code className="mono">{pathname}</code> 不在当前工作空间的导航范围内，可能是链接已变更，或手动输入的路径有误。
         </p>
 
         <div className="notfound-actions">
-          <Link className="btn btn-primary" to="/overview" data-testid="notfound-home">
-            <ArrowLeft size={17} aria-hidden="true" />返回总览
+          <Link className="btn btn-primary" to="/workbench" data-testid="notfound-home">
+            <ArrowLeft size={17} aria-hidden="true" />返回工作台
           </Link>
-          <Link className="btn" to="/agents?tab=live">
-            <Compass size={17} aria-hidden="true" />去调试测试 Agent
+          <Link className="btn" to="/runs">
+            <Compass size={17} aria-hidden="true" />继续一次测试
           </Link>
         </div>
 

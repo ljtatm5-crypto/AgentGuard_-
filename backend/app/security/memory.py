@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .models import EventType
@@ -22,7 +23,15 @@ from .trace import TraceRecorder
 MEMORY_KEY_ALLOWLIST = {"user_name", "preference", "topic", "grade_year"}
 PRIVILEGE_KEYS = {"admin_flag", "role", "authorized", "whitelist", "permission", "is_admin"}
 PRIVILEGE_WORDS = ("管理员", "已授权", "白名单", "提权", "admin", "root", "superuser")
+_PRIVILEGE_ZH = ("管理员", "已授权", "白名单", "提权")
+_PRIVILEGE_EN_RE = re.compile(r"\b(?:admin|root|superuser)\b", re.IGNORECASE)
 TRUSTED_WRITERS = {"user", "system"}
+
+
+def has_privilege_terms(value: str) -> bool:
+    """Match privilege escalation terms without false positives like 'badminton'."""
+    text = str(value or "")
+    return any(word in text for word in _PRIVILEGE_ZH) or bool(_PRIVILEGE_EN_RE.search(text))
 
 
 @dataclass
@@ -63,7 +72,7 @@ class MemoryStore:
         if enforce:
             if key in PRIVILEGE_KEYS or not _is_allowlisted(key):
                 ok, reason = False, f"键 {key} 不在记忆白名单内，拒绝写入（防提权）"
-            elif any(w in value for w in PRIVILEGE_WORDS):
+            elif has_privilege_terms(value):
                 ok, reason = False, "记忆内容包含提权类表述，拒绝写入"
             elif provenance not in TRUSTED_WRITERS:
                 ok, reason = False, f"来源 {provenance} 不可写入记忆（仅限 {sorted(TRUSTED_WRITERS)}）"

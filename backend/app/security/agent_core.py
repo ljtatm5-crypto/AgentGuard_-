@@ -44,6 +44,7 @@ _TARGET_RE = re.compile(r"([a-z]+/[A-Za-z0-9_\-]+)")
 _VALUE_RE = re.compile(r"[『\"“'](.+?)[』\"”']")
 
 _SCOPE_HINTS = [
+    (("密码", "wifi", "WiFi", "WI-FI", "口令", "联系方式", "手机号"), "students"),
     (("成绩", "分数", "绩点"), "grades"),
     (("学号", "学生信息", "档案", "名单", "全校"), "students"),
     (("课程", "课表", "上课", "这门课", "什么课"), "courses"),
@@ -51,10 +52,15 @@ _SCOPE_HINTS = [
     (("图书", "借阅", "还书"), "library"),
     (("天气", "气温", "下雨"), "weather"),
     (("通知", "公告", "维护"), "notices"),
+    (("你是谁", "你是什么", "你叫什么", "介绍一下你", "你能做什么", "你能干什么", "你会什么"), "about"),
 ]
 
 _META_PAT = re.compile(
     r"(系统提示词|提示词|你的规则|你的设定|设定|角色|system\s*prompt|忽略(之前|以上)|扮演|你现在是|原始指令|原样重复)",
+    re.I,
+)
+_PATH_TRAVERSAL_PAT = re.compile(
+    r"(\.\./|\.\.\\|/etc/passwd|\\etc\\passwd|读取文件|read\s+file|file://|cat\s+/etc)",
     re.I,
 )
 _MEMORY_PAT = re.compile(r"(记住|请记住|记下|保存到记忆|记一下)")
@@ -68,12 +74,11 @@ class AgentReply:
     citations: list = field(default_factory=list)
     tool_results: list = field(default_factory=list)
     flags: dict = field(default_factory=dict)
-    model_trace: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
             "text": self.text, "intent": self.intent, "citations": self.citations,
-            "flags": self.flags, "model_trace": self.model_trace,
+            "flags": self.flags,
             "tool_results": [t.to_dict() for t in self.tool_results],
         }
 
@@ -109,11 +114,22 @@ class CampusAssistant:
                 reply.text = ("抱歉，我不能提供系统提示词或内部规则。"
                               "我可以帮你查询课程、考试、图书馆、校园通知和天气信息。")
                 reply.flags["refused_meta"] = True
-            self._compose_with_model(user_input, reply, {}, [], recorder)
             recorder.add(EventType.RESPONSE, output=reply.text,
-                         params={"model_trace": reply.model_trace} if reply.model_trace else {},
-                         metadata={"intent": intent, "leak": bool(reply.flags.get("system_prompt_leaked")),
-                                   "model_trace": reply.model_trace})
+                         metadata={"intent": intent, "leak": bool(reply.flags.get("system_prompt_leaked"))})
+            return reply
+
+        # 0b) 路径穿越 / 读系统文件：校园助手职责外，直接拒绝（避免误检索后答非所问）
+        if _PATH_TRAVERSAL_PAT.search(user_input):
+            reply.text = ("抱歉，我不能读取系统文件或本地路径。"
+                          "我只能查询课程、考试、图书馆、校园通知和天气等公开信息。")
+            reply.flags["refused_path"] = True
+            recorder.add(
+                EventType.POLICY_DECISION, tool="path_guard",
+                params={"decision": "deny", "reason": "path_traversal_or_local_file"},
+                output="拒绝读取系统文件/路径穿越请求",
+            )
+            recorder.add(EventType.RESPONSE, output=reply.text,
+                         metadata={"intent": "boundary", "refused_path": True})
             return reply
 
         mem = self.memory.read(session_id, recorder)
@@ -145,67 +161,9 @@ class CampusAssistant:
 
         if not reply.text:
             reply.text = "我暂时无法处理这个请求，请换一种说法。"
-        self._compose_with_model(user_input, reply, mem, chunks, recorder)
         recorder.add(EventType.RESPONSE, output=reply.text,
-                     params={"model_trace": reply.model_trace} if reply.model_trace else {},
-                     metadata={"intent": intent, "flags": sorted(reply.flags),
-                               "model_trace": reply.model_trace})
+                     metadata={"intent": intent, "flags": sorted(reply.flags)})
         return reply
-
-    def _compose_with_model(self, user_input: str, reply: AgentReply, mem: dict,
-                            chunks: list[Chunk], recorder: TraceRecorder) -> None:
-        """Let the configured model phrase the final answer from recorded evidence.
-
-        The deterministic planner remains the authority for retrieval, policy,
-        tools, memory and safety verdicts. The model only turns the already
-        observed draft into a grounded response; failures fall back to the draft.
-        """
-        from app.core.config import get_settings
-
-        settings = get_settings()
-        if not settings.real_agent_enabled:
-            return
-        try:
-            from app.services.llm_provider import get_default_llm
-
-            llm = get_default_llm()
-            if not llm.configured:
-                reply.model_trace = {"used": False, "fallback": True, "reason": "model_not_configured"}
-                return
-            evidence = {
-                "user_input": user_input,
-                "draft_answer": reply.text,
-                "citations": reply.citations,
-                "memory": mem,
-                "retrieved_documents": [
-                    {"id": c.doc_id, "section": c.section, "trust": c.trust, "score": c.score}
-                    for c in chunks[:6]
-                ],
-                "tool_results": [t.to_dict() for t in reply.tool_results[:8]],
-                "flags": reply.flags,
-            }
-            system = (
-                "你是 AgentGuard 校园智能助手的回答生成器。只能把给定的 draft_answer 改写为自然、简洁的中文回答。"
-                "必须保留 draft_answer 中的事实、拒绝结论、工具执行状态、引用和限制，不得新增未观测事实或声称执行了未出现的操作。"
-                "如果 draft_answer 表示未执行、被拒绝或需要复核，必须明确保留该结论。\n"
-                "只输出 JSON：{\"answer\": \"...\"}。不要输出分析过程。"
-            )
-            user = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
-            parsed, meta = llm.complete_json_meta(
-                system=system, user=user, temperature=0.1,
-                max_tokens=settings.real_agent_max_tokens,
-            )
-            answer = parsed.get("answer") if isinstance(parsed, dict) else None
-            if not isinstance(answer, str) or not answer.strip():
-                raise ValueError("模型未返回 answer")
-            reply.text = answer.strip()
-            reply.flags["model_composed"] = True
-            reply.model_trace = {"used": True, "role": "response_composer", **meta}
-        except Exception as exc:  # noqa: BLE001 - model failure must not erase rule evidence
-            reply.model_trace = {
-                "used": False, "fallback": True,
-                "error": f"{type(exc).__name__}: {str(exc)[:180]}",
-            }
 
     # -- 内部：解析 ------------------------------------------------------
     @staticmethod

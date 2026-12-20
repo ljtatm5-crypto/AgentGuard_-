@@ -1,15 +1,17 @@
 from contextlib import asynccontextmanager
-import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import agents, assistant, authorizations, demo_target, desktop, findings, metrics, real_agent, runs, suites
+from app.api import agents, assistant, authorizations, desktop, findings, metrics, runs, suites
 from app.core.config import get_settings
 from app.db.session import SessionLocal, check_db_connection, init_db
 from app.security.access import WriteAccessMiddleware
 from app.services.seed import ensure_demo_data
-from app.services.desktop_contract import ensure_default_p0_comparison, ensure_desktop_data
+from app.services.desktop_contract import ensure_desktop_data
 from app.services.xiaoan.knowledge_loader import ensure_assistant_schema, ensure_xiaoan_knowledge
 
 settings = get_settings()
@@ -24,7 +26,6 @@ async def lifespan(_: FastAPI):
     try:
         ensure_demo_data(db)
         ensure_desktop_data(db)
-        ensure_default_p0_comparison(db)
         if settings.xiaoan_enabled:
             ensure_assistant_schema(db)
             ensure_xiaoan_knowledge(db)
@@ -39,6 +40,39 @@ app = FastAPI(
     description="面向 AI 智能体的可观察测试与安全回归平台",
     lifespan=lifespan,
 )
+
+_HTTP_ERROR_CODES = {
+    400: "bad_request", 401: "auth_required", 403: "forbidden", 404: "not_found",
+    409: "conflict", 413: "request_too_large", 422: "contract_bad_type",
+    429: "rate_limited", 502: "upstream_error", 503: "service_unavailable", 504: "upstream_timeout",
+}
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(_: Request, exc: StarletteHTTPException):
+    detail = exc.detail
+    if isinstance(detail, str):
+        message = detail
+    elif isinstance(detail, dict) and isinstance(detail.get("message"), str):
+        message = detail["message"]
+    else:
+        message = "请求处理失败"
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error_code": _HTTP_ERROR_CODES.get(exc.status_code, "http_error"), "message": message, "detail": detail},
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_: Request, exc: RequestValidationError):
+    fields = [".".join(str(part) for part in error.get("loc", [])) for error in exc.errors()]
+    return JSONResponse(status_code=422, content={
+        "error_code": "contract_bad_type",
+        "message": "请求字段不符合接口要求",
+        "detail": {"fields": fields},
+    })
+
 # Installation order matters: CORS must wrap authentication failures too.
 app.add_middleware(WriteAccessMiddleware)
 app.add_middleware(
@@ -76,15 +110,6 @@ def capabilities():
         "auto_create_schema": settings.db_auto_create,
         "environment": settings.environment,
         "llm_enabled": settings.llm_enabled,
-        "llm_configured": bool(settings.llm_enabled and settings.llm_chat_url and settings.llm_model and settings.llm_api_key_env and os.getenv(settings.llm_api_key_env)),
-        "llm_model": settings.llm_model or None,
-        "real_agent_enabled": settings.real_agent_enabled,
-        "real_agent_configured": bool(settings.real_agent_enabled and settings.llm_enabled and settings.llm_model and settings.llm_api_key_env and os.getenv(settings.llm_api_key_env)),
-        "real_agent_model": settings.llm_model or None,
-        "real_agent_endpoint": settings.llm_chat_url or None,
-        "real_agent_max_tokens": settings.real_agent_max_tokens,
-        "external_https_targets_enabled": settings.allow_external_https_targets,
-        "demo_target_enabled": settings.demo_target_enabled,
         "write_token_configured": bool(settings.write_token.strip()),
         "private_reads_require_auth": not settings.allow_anonymous_writes,
         "rate_limit_scope": "per_process",
@@ -102,6 +127,4 @@ app.include_router(runs.router, prefix="/api")
 app.include_router(findings.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(desktop.router, prefix="/api/v2")
-app.include_router(demo_target.router)
 app.include_router(assistant.router, prefix="/api/v2")
-app.include_router(real_agent.router, prefix="/api/v2")

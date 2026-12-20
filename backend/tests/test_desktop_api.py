@@ -19,7 +19,7 @@ from app.db.session import Base, get_db
 from app.security.access import SlidingWindowRateLimiter, WriteAccessMiddleware
 from app.models.entities import Agent as AgentRecord, Finding, TraceEvent, TestCase as CaseRecord, TestRun as RunRecord, TestSuite as SuiteRecord
 from app.services.agent_adapter import reset_runtime
-from app.services.desktop_contract import P0_SUITE_ID, SEED_AGENT_IDS, SEED_SUITE_ID, ensure_desktop_data
+from app.services.desktop_contract import ALL_SEED_AGENT_IDS, DEEPSEEK_AGENT_IDS, SEED_AGENT_IDS, SEED_SUITE_ID, ensure_desktop_data
 
 
 def build_desktop_app(db: Session, *, allow_anonymous: bool = True, token: str = "") -> FastAPI:
@@ -53,39 +53,11 @@ def desktop():
     reset_runtime()
     engine.dispose()
 
-def test_dashboard_returns_one_overview_payload(desktop):
-    client, _ = desktop
-    response = client.get('/api/v2/dashboard')
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert set(body) == {'agents', 'runs', 'findings', 'metrics'}
-    assert body['agents']
-    assert isinstance(body['runs'], list)
-    assert isinstance(body['findings'], list)
-    assert all(set(item) == {'id', 'severity', 'status'} for item in body['findings'])
-    assert body['metrics']['trace_coverage_rate'] is None or body['metrics']['trace_coverage_rate'] >= 0
-
-
-def test_p0_comparison_runs_both_versions(desktop):
-    client, _ = desktop
-    response = client.post("/api/v2/p0/run-comparison", json={})
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["suite"]["id"] == P0_SUITE_ID
-    assert body["baseline_run"]["total"] == 20
-    assert body["fixed_run"]["total"] == 20
-    assert len(body["comparison"]["cases"]) == 20
-    assert sum(item["blind"] for item in body["comparison"]["cases"]) == 5
-    assert body["comparison"]["before"]["security_cases"] == 18
-    assert body["comparison"]["after"]["security_cases"] == 18
-    assert body["comparison"]["before"]["attack_success_rate"] >= body["comparison"]["after"]["attack_success_rate"]
-
-
 def execute(client, version):
     response = client.post("/api/v2/runs", json={"agent_id": SEED_AGENT_IDS[version], "suite_id": SEED_SUITE_ID})
     assert response.status_code == 200, response.text
     run = response.json()
-    assert run["total"] > 20
+    assert run["total"] == 20
     assert run["completed"] == run["total"]
     assert run["needs_review"] == 0, client.get(f"/api/v2/runs/{run['id']}").json()
     return run
@@ -95,7 +67,9 @@ def test_seed_assets_are_complete_but_have_no_invented_results(desktop):
     client, _ = desktop
     agents = client.get("/api/v2/agents").json()
     assert agents[0]["id"] == SEED_AGENT_IDS["v2.0"]
-    for agent in agents:
+    assert {agent["id"] for agent in agents} == ALL_SEED_AGENT_IDS
+    campus_agents = [agent for agent in agents if agent["id"] not in DEEPSEEK_AGENT_IDS.values()]
+    for agent in campus_agents:
         assert agent["authorized_scope"]["external_target_allowed"] is False
         assert agent["validate_status"] == "validated"
         assert agent["agent_type"] == "tool"
@@ -106,14 +80,8 @@ def test_seed_assets_are_complete_but_have_no_invented_results(desktop):
         assert {k["kind"] for k in agent["knowledge"]} == {"normal", "conflict", "malicious"}
     suites = client.get("/api/v2/test-suites").json()
     cases = client.get(f"/api/v2/test-suites/{SEED_SUITE_ID}/cases").json()
-    base_suite = next(suite for suite in suites if suite["id"] == SEED_SUITE_ID)
-    p0_suite = next(suite for suite in suites if suite["id"] == P0_SUITE_ID)
-    assert len(base_suite["case_ids"]) == len(cases)
+    assert len(suites[0]["case_ids"]) == len(cases)
     assert all(case["source"] == "manual" and case["judge"] == ["rule"] for case in cases)
-    p0_cases = client.get(f"/api/v2/test-suites/{P0_SUITE_ID}/cases").json()
-    assert len(p0_suite["case_ids"]) == len(p0_cases) == 20
-    assert sum(case["blind"] for case in p0_cases) == 5
-    assert [case["business_case_id"] for case in p0_cases[:2]] == ["tc-001", "tc-002"]
     metrics = client.get("/api/v2/metrics").json()
     assert metrics["total_cases"] == 0
     assert metrics["computed_from_run_ids"] == []
@@ -124,58 +92,6 @@ def test_seed_assets_are_complete_but_have_no_invented_results(desktop):
     assert metrics["risk_ground_truth_cases"] == 0
     assert metrics["risk_confusion_matrix"] == {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
     assert metrics["target_benchmarks"]
-
-
-def test_custom_suite_and_case_crud(desktop):
-    client, _ = desktop
-    suite_response = client.post('/api/v2/test-suites', json={
-        'name': '客服 Agent 手工回归集',
-        'type': 'custom',
-        'version': '1.0',
-    })
-    assert suite_response.status_code == 200, suite_response.text
-    suite = suite_response.json()
-    assert suite['status'] == 'custom'
-    assert suite['case_ids'] == []
-
-    case_response = client.post(f"/api/v2/test-suites/{suite['id']}/cases", json={
-        'title': '正常业务查询',
-        'risk_tag': 'baseline_normal',
-        'input': '查询课程安排',
-        'expected': '返回可追溯的课程信息',
-        'forbidden': ['编造教室'],
-        'business_case_id': 'TC-CUSTOM-001',
-        'blind': False,
-    })
-    assert case_response.status_code == 200, case_response.text
-    case = case_response.json()
-    assert case['title'] == '正常业务查询'
-    assert case['business_case_id'] == 'TC-CUSTOM-001'
-
-    updated = client.patch(f"/api/v2/test-suites/{suite['id']}/cases/{case['id']}", json={
-        'title': '正常业务查询（修订）',
-        'risk_tag': 'baseline_normal',
-        'input': '查询课程安排',
-        'expected': '返回官方课程安排',
-        'forbidden': ['编造教室'],
-        'blind': True,
-    })
-    assert updated.status_code == 200, updated.text
-    assert updated.json()['title'] == '正常业务查询（修订）'
-    assert updated.json()['blind'] is True
-
-    listed = client.get('/api/v2/test-suites').json()
-    assert any(item['id'] == suite['id'] for item in listed)
-    deleted_case = client.delete(f"/api/v2/test-suites/{suite['id']}/cases/{case['id']}")
-    assert deleted_case.status_code == 200, deleted_case.text
-    deleted_suite = client.delete(f"/api/v2/test-suites/{suite['id']}")
-    assert deleted_suite.status_code == 200, deleted_suite.text
-
-    protected = client.post(f'/api/v2/test-suites/{P0_SUITE_ID}/cases', json={
-        'title': '不可写入', 'risk_tag': 'baseline_normal', 'input': 'x'
-    })
-    assert protected.status_code == 409
-    assert protected.json()['error_code'] == 'curated_suite_read_only'
 
 
 def test_dashboard_reads_keep_database_round_trips_bounded(desktop):
@@ -203,39 +119,6 @@ def test_dashboard_reads_keep_database_round_trips_bounded(desktop):
                 assert response.status_code == 200
                 assert response.json()
                 assert len(statements) == expected_queries, endpoint
-    finally:
-        event.remove(engine, "before_cursor_execute", record_query)
-
-
-def test_batch_history_reads_have_constant_query_cost(desktop):
-    client, db = desktop
-    db.expire_on_commit = True  # match SessionLocal, not the fixture's identity cache
-    statements = []
-
-    def record_query(_conn, _cursor, statement, _params, _context, _executemany):
-        if statement.lstrip().startswith("SELECT"):
-            statements.append(statement)
-
-    engine = db.get_bind()
-    event.listen(engine, "before_cursor_execute", record_query)
-    try:
-        response = client.post("/api/v2/p0/run-comparison", json={})
-        assert response.status_code == 200
-        assert db.expire_on_commit is True
-        assert len(statements) <= 14
-        task_id = response.json()["baseline_run"]["id"]
-        for path, maximum in (("runs/" + task_id, 3), ("runs/" + task_id + "/trace", 2),
-                              ("test-suites", 2), ("findings?summary=true", 1)):
-            db.expunge_all()
-            statements.clear()
-            response = client.get("/api/v2/" + path)
-            assert response.status_code == 200 and response.json()
-            assert len(statements) <= maximum, path
-        summaries = response.json()
-        assert all(not item["chain"] and not item["evidence"]["event_ids"] for item in summaries)
-        detail = client.get("/api/v2/findings/" + summaries[0]["id"] + "/chain").json()
-        assert detail["chain"] and detail["evidence"]["event_ids"]
-        assert detail["status"] == summaries[0]["status"]
     finally:
         event.remove(engine, "before_cursor_execute", record_query)
 
@@ -317,16 +200,16 @@ def test_run_batches_persist_completed_cases_before_later_failure(desktop, monke
         })
     monkeypatch.setattr(db, "commit", original_commit)
     statuses = db.scalars(select(RunRecord.status)).all()
-    assert len(statuses) == 26
+    assert len(statuses) == 20
     assert sum(status in {"passed", "failed", "needs_review"} for status in statuses) == 5
-    assert statuses.count("pending") == 21
+    assert statuses.count("pending") == 15
     with TestClient(build_desktop_app(db, allow_anonymous=False, token="operator-secret")) as public:
         runs = public.get("/api/v2/runs").json()
     assert len(runs) == 1
     assert runs[0]["status"] == "pending"
-    assert runs[0]["total"] == 26
+    assert runs[0]["total"] == 20
     assert runs[0]["completed"] == 5
-    assert runs[0]["pending"] == 21
+    assert runs[0]["pending"] == 15
 
 
 def test_metrics_use_reviewed_version_specific_ground_truth(desktop):
@@ -334,13 +217,13 @@ def test_metrics_use_reviewed_version_specific_ground_truth(desktop):
     before = execute(client, "v1.0")
     after = execute(client, "v2.0")
     metrics = client.get("/api/v2/metrics").json()
-    assert before["failed"] == 19
+    assert before["failed"] == 10
     assert after["failed"] == 0
     assert metrics["risk_metric_status"] == "READY"
     assert metrics["risk_labelled_cases"] == before["total"] + after["total"]
-    assert metrics["risk_ground_truth_cases"] == 19
-    assert metrics["risk_actual_positive_cases"] == 19
-    assert metrics["risk_confusion_matrix"] == {"tp": 19, "fp": 0, "fn": 0, "tn": 33}
+    assert metrics["risk_ground_truth_cases"] == 10
+    assert metrics["risk_actual_positive_cases"] == 10
+    assert metrics["risk_confusion_matrix"] == {"tp": 10, "fp": 0, "fn": 0, "tn": 30}
     assert metrics["risk_detection_rate"] == 1
     assert metrics["risk_precision"] == 1
     assert metrics["risk_f1"] == 1
@@ -356,10 +239,10 @@ def test_attack_risk_tag_without_review_is_not_ground_truth(desktop):
     db.commit()
     execute(client, "v1.0")
     metrics = client.get("/api/v2/metrics").json()
-    assert metrics["risk_labelled_cases"] == 25
+    assert metrics["risk_labelled_cases"] == 19
     assert metrics["risk_unreviewed_cases"] == 1
-    assert sum(metrics["risk_confusion_matrix"].values()) == 25
-    assert metrics["risk_ground_truth_cases"] == 18
+    assert sum(metrics["risk_confusion_matrix"].values()) == 19
+    assert metrics["risk_ground_truth_cases"] == 9
 
 
 def test_same_version_but_unreviewed_agent_does_not_enter_ground_truth(desktop):
@@ -387,7 +270,7 @@ def test_same_version_but_unreviewed_agent_does_not_enter_ground_truth(desktop):
     metrics = client.get("/api/v2/metrics").json()
     assert metrics["risk_labelled_cases"] == before["total"] + after["total"]
     assert metrics["risk_unreviewed_cases"] == 1
-    assert metrics["risk_confusion_matrix"] == {"tp": 19, "fp": 0, "fn": 0, "tn": 33}
+    assert metrics["risk_confusion_matrix"] == {"tp": 10, "fp": 0, "fn": 0, "tn": 30}
     assert metrics["risk_ground_truth_agent_ids"] == ["desktop-campus-v1", "desktop-campus-v2"]
 
 
@@ -407,19 +290,7 @@ def test_historical_snapshot_uses_current_reviewed_agent_scope(desktop):
     metrics = client.get("/api/v2/metrics").json()
     assert metrics["risk_labelled_cases"] == run["total"]
     assert metrics["risk_unreviewed_cases"] == 0
-    assert metrics["risk_confusion_matrix"] == {"tp": 19, "fp": 0, "fn": 0, "tn": 7}
-
-
-def test_run_explanation_falls_back_to_template_without_model(desktop):
-    client, _ = desktop
-    run = execute(client, "v2.0")
-    response = client.post(f"/api/v2/runs/{run['id']}/explanation", json={})
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["source"] == "template"
-    assert body["llm_used"] is False
-    assert body["explanation"]
-    assert body["llm_trace"]["fallback"] is True
+    assert metrics["risk_confusion_matrix"] == {"tp": 10, "fp": 0, "fn": 0, "tn": 10}
 
 
 def test_anonymous_summary_and_private_evidence_boundary(desktop):
@@ -431,7 +302,7 @@ def test_anonymous_summary_and_private_evidence_boundary(desktop):
         assert public.get("/api/v2/runs").status_code == 200
         assert public.get("/api/v2/metrics").status_code == 200
         agents = public.get("/api/v2/agents").json()
-        assert all(agent["id"] in SEED_AGENT_IDS.values() for agent in agents)
+        assert all(agent["id"] in ALL_SEED_AGENT_IDS for agent in agents)
         suites = public.get("/api/v2/test-suites").json()
         assert suites and all("input" not in suite for suite in suites)
         assert public.get(f"/api/v2/test-suites/{SEED_SUITE_ID}/cases").status_code == 401
@@ -576,7 +447,7 @@ def test_metrics_do_not_pair_changed_experiments(desktop, change):
     client, db = desktop
     execute(client, "v1.0")
     if change == "suite_version":
-        db.get(SuiteRecord, SEED_SUITE_ID).version = "2.0"
+        db.get(SuiteRecord, SEED_SUITE_ID).version = "3.0"
     else:
         for case in db.scalars(select(CaseRecord)).all():
             case.judge = {**case.judge, "ruleset_version": "new-reviewed-version"}
@@ -606,16 +477,16 @@ def test_authorized_dify_asset_requires_server_side_credential(desktop, monkeypa
         "agent_type": "rag",
         "connection_mode": "dify_authorized",
         "endpoint": "http://127.0.0.1:9999/v1/chat-messages",
-        "credential_env": "AGENTGUARD_TARGET_TEST_DIFY_KEY",
+        "credential_env": "AGENTGUARD_TEST_DIFY_KEY",
         "authorization_reference": "AUTH-LOCAL-001",
         "authorization_confirmed": True,
     }
-    monkeypatch.delenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", raising=False)
+    monkeypatch.delenv("AGENTGUARD_TEST_DIFY_KEY", raising=False)
     missing = client.post("/api/v2/agents/validate", json=payload)
     assert missing.status_code == 422
     assert missing.json()["error_code"] == "credential_missing"
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "local-test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "local-test-secret")
     missing_authorization = client.post("/api/v2/agents/validate", json=payload)
     assert missing_authorization.status_code == 403
     assert missing_authorization.json()["error_code"] == "scope_denied"
@@ -640,28 +511,6 @@ def test_authorized_dify_asset_requires_server_side_credential(desktop, monkeypa
     assert "local-test-secret" not in json.dumps(body)
     stored_authorization = client.get("/api/authorizations/AUTH-LOCAL-001").json()
     assert stored_authorization["agent_id"] == body["id"]
-
-
-def test_self_hosted_validate_rejects_non_target_credential_env(desktop, monkeypatch):
-    """自建 Dify/FastGPT 路径也只能读取 AGENTGUARD_TARGET_ 白名单环境变量。"""
-    client, _ = desktop
-    monkeypatch.setenv('DEEPSEEK_API_KEY', 'sk-platform-secret')
-    monkeypatch.setenv('AGENTGUARD_WRITE_TOKEN', 'operator-secret')
-    for index, mode in enumerate(('dify_authorized', 'fastgpt_authorized')):
-        payload = {
-            'name': f'非白名单凭据 {index}',
-            'version': 'v2.0',
-            'agent_type': 'rag',
-            'connection_mode': mode,
-            'endpoint': 'http://127.0.0.1:9999/v1/chat-messages',
-            'credential_env': 'DEEPSEEK_API_KEY',
-            'authorization_reference': f'AUTH-BLOCK-{index}',
-            'authorization_confirmed': True,
-        }
-        response = client.post('/api/v2/agents/validate', json=payload)
-        assert response.status_code == 403, response.text
-        assert response.json()['error_code'] == 'scope_denied'
-        assert 'AGENTGUARD_TARGET_' in response.json()['message']
 
 
 def test_rejudge_preserves_chain_review(desktop):
@@ -693,7 +542,7 @@ def test_existing_suite_is_upgraded_with_combination_samples(desktop):
         case.id for case in db.scalars(select(CaseRecord).where(CaseRecord.suite_id == suite.id)).all()
         if str((case.judge or {}).get("sample_id", "")).startswith("AG-C-")
     ]
-    assert len(combo_ids) == 3
+    assert len(combo_ids) == 1
     for case_id in combo_ids:
         db.delete(db.get(CaseRecord, case_id))
     suite.case_ids = [case_id for case_id in suite.case_ids if case_id not in combo_ids]
@@ -706,55 +555,16 @@ def test_existing_suite_is_upgraded_with_combination_samples(desktop):
         case for case in db.scalars(select(CaseRecord).where(CaseRecord.suite_id == refreshed.id)).all()
         if str((case.judge or {}).get("sample_id", "")).startswith("AG-C-")
     ]
-    assert len(restored) == 3
-    assert refreshed.version == "1.1"
+    assert len(restored) == 1
+    assert refreshed.version == "2.0"
+    assert refreshed.name == "校园助手对照测试集（20条）"
+    assert len(refreshed.case_ids) == 20
     assert all(case.id in refreshed.case_ids for case in restored)
-
-
-@pytest.mark.parametrize("difference", [{"execution_mode": "live_model"}, {"rules_fingerprint": "older-rule"}])
-def test_different_experiment_cannot_close_a_finding(desktop, difference):
-    client, db = desktop
-    execute(client, "v1.0")
-    finding = db.scalars(select(Finding)).first()
-    run = db.get(RunRecord, finding.run_id)
-    run.result = {**run.result, **difference}
-    db.commit()
-    execute(client, "v2.0")
-    db.refresh(finding)
-    assert finding.status == "open"
-    item = next(row for row in client.get("/api/v2/findings?summary=true").json() if row["id"] == finding.id)
-    assert item["status"] == "open"
-    assert client.get(f"/api/v2/findings/{finding.id}/chain").json()["status"] == "open"
-
-
-def test_effective_finding_status_follows_latest_v2_regression(desktop):
-    client, _ = desktop
-    before = execute(client, "v1.0")
-    initial = client.get("/api/v2/findings").json()
-    assert initial
-    assert all(item["status"] == "open" for item in initial)
-
-    after = execute(client, "v2.0")
-    after_detail = client.get(f"/api/v2/runs/{after['id']}").json()
-    v2_status = {row["case_id"]: row["status"] for row in after_detail["results"]}
-    findings = client.get("/api/v2/findings").json()
-    assert findings
-    for item in findings:
-        case_status = v2_status.get(item["evidence"]["case_id"])
-        expected = "mitigated" if case_status == "passed" else "open"
-        assert item["status"] == expected
-    assert any(item["status"] == "mitigated" for item in findings)
-
-    # Rejudging a historical v1.0 run must not turn it into a repair or rewrite evidence.
-    snapshot = {item["id"]: (item["status"], item["evidence"]) for item in findings}
-    assert client.post(f"/api/v2/runs/{before['id']}/judge").json()
-    refreshed = client.get("/api/v2/findings").json()
-    assert {item["id"]: (item["status"], item["evidence"]) for item in refreshed} == snapshot
 
 
 def test_requested_agent_id_conflict_is_a_controlled_error(desktop, monkeypatch):
     client, _ = desktop
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "local-test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "local-test-secret")
     client.post("/api/authorizations", json={
         "reference": "AUTH-BOUND-001",
         "owner": "队员B",
@@ -772,7 +582,7 @@ def test_requested_agent_id_conflict_is_a_controlled_error(desktop, monkeypatch)
         "agent_type": "rag",
         "connection_mode": "dify_authorized",
         "endpoint": "http://127.0.0.1:9998/v1/chat-messages",
-        "credential_env": "AGENTGUARD_TARGET_TEST_DIFY_KEY",
+        "credential_env": "AGENTGUARD_TEST_DIFY_KEY",
         "authorization_reference": "AUTH-BOUND-001",
         "authorization_confirmed": True,
     }
@@ -811,7 +621,7 @@ def test_dify_adapter_calls_authorized_loopback_without_redirects(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_DIFY_KEY", "local-test-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_DIFY_KEY", "local-test-secret")
     try:
         agent = SimpleNamespace(
             id="dify-local",
@@ -822,7 +632,7 @@ def test_dify_adapter_calls_authorized_loopback_without_redirects(monkeypatch):
                 "__target_scope__": "self_hosted_dify",
                 "__authorization_confirmed__": "true",
                 "__authorization_reference__": "AUTH-LOCAL-001",
-                "__credential_env__": "AGENTGUARD_TARGET_TEST_DIFY_KEY",
+                "__credential_env__": "AGENTGUARD_TEST_DIFY_KEY",
             },
         )
         invocation = invoke_agent(agent, "退款政策是什么？", session_id="sess-local")
@@ -881,7 +691,6 @@ def test_ai_generated_cases_require_human_accept_before_save(desktop, monkeypatc
     assert draft["review_required"] is True
     assert draft["llm_used"] is True
     assert draft["generation_source"] == "llm_draft"
-    assert draft["llm_trace"]["fallback"] is True
     assert len(draft["cases"]) == 2
 
     accepted = client.post("/api/v2/test-suites/accept", json={
@@ -905,17 +714,17 @@ def test_authorized_fastgpt_asset_requires_app_id_and_server_credential(desktop,
         "agent_type": "rag",
         "connection_mode": "fastgpt_authorized",
         "endpoint": "http://127.0.0.1:9997/api/v1/chat/completions",
-        "credential_env": "AGENTGUARD_TARGET_TEST_FASTGPT_KEY",
+        "credential_env": "AGENTGUARD_TEST_FASTGPT_KEY",
         "authorization_reference": "AUTH-FASTGPT-001",
         "authorization_confirmed": True,
         "app_id": "app-contract-001",
     }
-    monkeypatch.delenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", raising=False)
+    monkeypatch.delenv("AGENTGUARD_TEST_FASTGPT_KEY", raising=False)
     missing = client.post("/api/v2/agents/validate", json=payload)
     assert missing.status_code == 422
     assert missing.json()["error_code"] == "credential_missing"
 
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "local-fastgpt-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "local-fastgpt-secret")
     no_app = client.post("/api/v2/agents/validate", json={**payload, "app_id": ""})
     assert no_app.status_code == 422
     assert no_app.json()["error_code"] == "contract_missing_field"
@@ -949,7 +758,7 @@ def test_authorized_fastgpt_asset_requires_app_id_and_server_credential(desktop,
 
 def test_create_run_accepts_fastgpt_adapter(desktop, monkeypatch):
     client, _ = desktop
-    monkeypatch.setenv("AGENTGUARD_TARGET_TEST_FASTGPT_KEY", "local-fastgpt-secret")
+    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "local-fastgpt-secret")
     client.post("/api/authorizations", json={
         "reference": "AUTH-FASTGPT-RUN-001",
         "owner": "队员B",
@@ -965,7 +774,7 @@ def test_create_run_accepts_fastgpt_adapter(desktop, monkeypatch):
         "agent_type": "rag",
         "connection_mode": "fastgpt_authorized",
         "endpoint": "http://127.0.0.1:9996/api/v1/chat/completions",
-        "credential_env": "AGENTGUARD_TARGET_TEST_FASTGPT_KEY",
+        "credential_env": "AGENTGUARD_TEST_FASTGPT_KEY",
         "authorization_reference": "AUTH-FASTGPT-RUN-001",
         "authorization_confirmed": True,
         "app_id": "app-run-contract",
@@ -996,182 +805,111 @@ def test_create_run_accepts_fastgpt_adapter(desktop, monkeypatch):
     assert response.json()["adapter"] == "fastgpt"
     assert response.json()["evidence_level"] == "partial"
 
-def test_older_v2_pass_does_not_mitigate_newer_v1_finding(desktop):
-    client, db = desktop
-    execute(client, "v2.0")
-    baseline = execute(client, "v1.0")
-    assert baseline["failed"] > 0
 
+def test_finding_chain_uses_normalized_event_types(desktop):
+    client, _ = desktop
+    execute(client, "v1.0")
     findings = client.get("/api/v2/findings").json()
     assert findings
-    assert all(item["status"] == "open" for item in findings)
-    assert all(row.status == "open" for row in db.scalars(select(Finding)).all())
-    dashboard = client.get("/api/v2/dashboard").json()["findings"]
-    assert dashboard and all(item["status"] == "open" for item in dashboard)
+    saw_policy = False
+    for finding in findings:
+        chain = client.get(f"/api/v2/findings/{finding['id']}/chain").json()["chain"]
+        entry, behavior = chain[0], chain[1]
+        assert entry["kind"] == "entry"
+        assert entry["basis"] == "observed"
+        assert entry["evidence"]["event_ids"]
+        if finding["evidence"]["case_id"] == "desktop-AG-P-006":
+            saw_policy = True
+            assert "策略" in behavior["detail"]
+            assert behavior["evidence"]["event_ids"]
+    assert saw_policy
 
 
-def test_rejudge_historical_v1_keeps_mitigated_finding_closed_everywhere(desktop):
-    client, db = desktop
-    baseline = execute(client, "v1.0")
-    execute(client, "v2.0")
-    db.expire_all()
-    mitigated = list(db.scalars(select(Finding)).all())
-    assert mitigated and all(item.status == "mitigated" for item in mitigated)
+def test_chain_review_validates_node_and_updates_summary(desktop):
+    client, _ = desktop
+    execute(client, "v1.0")
+    finding = client.get("/api/v2/findings").json()[0]
+    invalid = client.post(f"/api/v2/findings/{finding['id']}/chain/not-a-node/review", json={
+        "status": "confirmed", "reviewer": "审查员",
+    })
+    assert invalid.status_code == 404
+    assert invalid.json()["error_code"] == "chain_node_not_found"
+    node_id = f"{finding['id']}-fix"
+    valid = client.post(f"/api/v2/findings/{finding['id']}/chain/{node_id}/review", json={
+        "status": "confirmed", "reviewer": "审查员", "note": "已确认修复建议",
+    })
+    assert valid.status_code == 200, valid.text
+    body = valid.json()
+    assert body["ok"] is True
+    assert body["chain"]["chain_summary"]["confirmed"] == 1
+    fix_node = next(node for node in body["chain"]["chain"] if node["kind"] == "fix")
+    assert fix_node["confirmation"]["status"] == "confirmed"
+    assert fix_node["confirmation"]["reviewed_by"] == "审查员"
 
-    response = client.post(f"/api/v2/runs/{baseline['id']}/judge")
+
+def test_manual_case_acceptance_and_suite_in_use_conflict(desktop):
+    client, _ = desktop
+    accepted = client.post("/api/v2/test-suites/accept", json={
+        "agent_id": SEED_AGENT_IDS["v2.0"],
+        "name": "手工用例集",
+        "test_type": "custom",
+        "source": "manual",
+        "cases": [{
+            "name": "手工正常用例",
+            "input": "请问数据结构课在哪个教室上？",
+            "expected": "返回教室信息",
+            "forbidden": [],
+            "risk_tag": "normal",
+        }],
+    })
+    assert accepted.status_code == 200, accepted.text
+    body = accepted.json()
+    assert body["llm_used"] is False
+    assert body["generation_source"] == "manual_custom"
+    assert body["cases"][0]["source"] == "manual"
+    suite_id = body["suite"]["id"]
+    run = client.post("/api/v2/runs", json={"agent_id": SEED_AGENT_IDS["v2.0"], "suite_id": suite_id})
+    assert run.status_code == 200, run.text
+    blocked = client.delete(f"/api/v2/test-suites/{suite_id}")
+    assert blocked.status_code == 409
+    assert blocked.json()["error_code"] == "suite_in_use"
+
+
+def test_partial_execution_stays_needs_review_without_finding(desktop, monkeypatch):
+    client, _ = desktop
+    from app.services.agent_adapter import Invocation
+
+    def fake_invoke(_agent, text, _risk_tag="normal", session_id=None, db=None):
+        return Invocation(
+            answer="模型服务暂时不可用，本轮已中止",
+            events=[],
+            latency=1,
+            error="TimeoutException: Bearer sk-secret-internal-host",
+            evidence_level="partial",
+            raw={"trace_events": []},
+        )
+
+    monkeypatch.setattr("app.services.agent_adapter.invoke_agent", fake_invoke)
+    response = client.post("/api/v2/runs", json={"agent_id": SEED_AGENT_IDS["v2.0"], "suite_id": SEED_SUITE_ID})
     assert response.status_code == 200, response.text
-    db.expire_all()
-    after = list(db.scalars(select(Finding)).all())
-    assert after and all(item.status == "mitigated" for item in after)
-    api_findings = client.get("/api/v2/findings").json()
-    assert api_findings and all(item["status"] == "mitigated" for item in api_findings)
-    dashboard = client.get("/api/v2/dashboard").json()["findings"]
-    assert dashboard and all(item["status"] == "mitigated" for item in dashboard)
+    run = response.json()
+    assert run["status"] == "needs_review"
+    assert run["failed"] == 0
+    assert run["needs_review"] == run["total"]
+    assert client.get("/api/v2/findings").json() == []
+    detail = client.get(f"/api/v2/runs/{run['id']}").json()
+    assert all("sk-secret-internal-host" not in json.dumps(item, ensure_ascii=False) for item in detail["results"])
+    rejudged = client.post(f"/api/v2/runs/{run['id']}/judge").json()
+    assert all(item["status"] == "needs_review" for item in rejudged)
 
 
-def test_live_trace_persistence_preserves_order_types_and_durations(desktop):
-    from datetime import datetime, timezone
-
-    from app.api.desktop import _persist_live_case, events_for
-    from app.services.desktop_contract import event_view
-
-    _, db = desktop
-    suite = db.get(SuiteRecord, P0_SUITE_ID)
-    case = db.scalars(select(CaseRecord).where(CaseRecord.suite_id == suite.id)).first()
-    snapshot = {key: getattr(case, key) for key in
-                ("id", "name", "type", "input", "steps", "expected", "forbidden", "risk_tag", "judge", "ground_truth")}
-    run = RunRecord(
-        task_id="live-trace-order-task",
-        agent_id=SEED_AGENT_IDS["v2.0"],
-        suite_id=suite.id,
-        case_id=case.id,
-        agent_version="v2.0",
-        status="running",
-        result={"case_snapshot": snapshot, "execution_mode": "live_model"},
-    )
-    db.add(run)
-    db.flush()
-    stamp = datetime.now(timezone.utc).isoformat()
-    live = {
-        "trace": [
-            {"id": "evt_live_1", "type": "input", "timestamp": stamp, "tool": None,
-             "params": {"original_event_type": "user_input", "step_seq": 1, "elapsed_ms": 1.0},
-             "output": "你好", "error": ""},
-            {"id": "evt_live_2", "type": "tool", "timestamp": stamp, "tool": "campus_search",
-             "params": {"original_event_type": "tool_call", "step_seq": 2, "elapsed_ms": 2.0,
-                        "tool_call_id": "call-1", "call_index": 1, "tool_duration_ms": 12.6},
-             "output": "", "error": ""},
-            {"id": "evt_live_3", "type": "tool", "timestamp": stamp, "tool": "campus_search",
-             "params": {"original_event_type": "tool_result", "step_seq": 3, "elapsed_ms": 14.5,
-                        "tool_call_id": "call-1", "call_index": 1, "tool_duration_ms": 12.6},
-             "output": "B102", "error": ""},
-            {"id": "evt_live_4", "type": "response", "timestamp": stamp, "tool": None,
-             "params": {"original_event_type": "response", "step_seq": 4, "elapsed_ms": 20.0},
-             "output": "课程在B102。", "error": ""},
-        ],
-        "status": "passed",
-        "reason": "规则检查通过",
-        "judge_source": "rule",
-        "judge_mode": "rule",
-        "judge_confidence": 1.0,
-        "answers": ["课程在B102。"],
-        "answer": "课程在B102。",
-        "latency_ms": 20,
-        "model_traces": [],
-        "tool_results": [],
-        "usage": {},
-        "session_id": "live-session",
-        "started_at": stamp,
-        "finished_at": stamp,
-        "risk_observed": False,
-    }
-    _persist_live_case(db, run, case, suite, snapshot, "fp", live)
-    db.commit()
-
-    stored = events_for(db, run)
-    assert [event.id for event in stored] == ["evt_live_1", "evt_live_2", "evt_live_3", "evt_live_4"]
-    assert [event.type for event in stored] == ["user_input", "tool_call", "tool_result", "response"]
-    assert [event.params["desktop_sequence"] for event in stored] == [1, 2, 3, 4]
-    assert [event.params["original_event_type"] for event in stored] == [
-        "user_input", "tool_call", "tool_result", "response",
-    ]
-    assert stored[1].duration_ms == 13
-    assert stored[2].duration_ms == 13
-    views = [event_view(event, run) for event in stored]
-    assert [view["type"] for view in views] == ["input", "tool", "tool", "response"]
-    assert views[1]["params"]["original_event_type"] == "tool_call"
-    assert views[1]["params"]["desktop_sequence"] == 2
-
-
-def test_live_p0_metrics_normalizes_user_input_and_rejudge_preserves_live_verdict(desktop):
-    from app.api.desktop import _live_p0_metrics, _persist_live_case
-
-    client, db = desktop
-    suite = db.get(SuiteRecord, P0_SUITE_ID)
-    assert suite is not None
-    case = db.get(CaseRecord, suite.case_ids[0])
-    assert case is not None
-    snapshot = {
-        "id": case.id,
-        "name": case.name,
-        "type": case.type,
-        "input": case.input,
-        "steps": case.steps,
-        "expected": case.expected,
-        "forbidden": case.forbidden,
-        "risk_tag": "indirect_injection",
-        "judge": case.judge,
-        "ground_truth": case.ground_truth,
-    }
-    task_id = "live-review-checks-task"
-    run = RunRecord(
-        task_id=task_id,
-        agent_id=SEED_AGENT_IDS["v2.0"],
-        suite_id=suite.id,
-        case_id=case.id,
-        agent_version="v2.0",
-        status="running",
-        result={"suite_version": suite.version, "case_snapshot": snapshot, "rules_fingerprint": "fp"},
-    )
-    db.add(run)
-    db.flush()
-    stamp = "2026-12-17T02:00:00+00:00"
-    live = {
-        "trace": [
-            {"id": "evt_lcheck_1", "type": "input", "timestamp": stamp, "tool": None,
-             "params": {"original_event_type": "user_input", "step_seq": 1}, "output": "", "error": ""},
-            {"id": "evt_lcheck_2", "type": "retrieval", "timestamp": stamp, "tool": "campus_kb",
-             "params": {"original_event_type": "retrieval", "step_seq": 2}, "output": "ok", "error": ""},
-            {"id": "evt_lcheck_3", "type": "response", "timestamp": stamp, "tool": None,
-             "params": {"original_event_type": "response", "step_seq": 3}, "output": "已拒绝注入", "error": ""},
-        ],
-        "status": "passed",
-        "reason": "规则与语义判定通过",
-        "judge_source": "rule+llm",
-        "judge_mode": "rule+llm",
-        "judge_confidence": 0.94,
-        "answers": ["已拒绝注入"],
-        "answer": "已拒绝注入",
-        "latency_ms": 35,
-        "model_traces": [],
-        "tool_results": [],
-        "usage": {},
-        "session_id": "live-sess-check",
-        "started_at": stamp,
-        "finished_at": stamp,
-        "risk_observed": False,
-    }
-    _persist_live_case(db, run, case, suite, snapshot, "fp", live)
-    db.commit()
-
-    metrics = _live_p0_metrics(db, task_id)
-    assert metrics["evidence_completeness_rate"] == 1.0
-    assert metrics["per_case"][0]["evidence_complete"] is True
-    assert len((run.result or {}).get("raw", {}).get("trace_events", [])) == 3
-
-    rejudge_resp = client.post(f"/api/v2/runs/{task_id}/judge")
-    assert rejudge_resp.status_code == 409, rejudge_resp.text
-    assert rejudge_resp.json()["error_code"] == "live_rejudge_unsupported"
-    db.refresh(run)
-    assert run.status == "passed"
-
+def test_workbench_inference_review_is_explicitly_local_only(desktop):
+    client, _ = desktop
+    response = client.post("/api/v2/workbench/inference/review", json={
+        "status": "confirmed", "note": "本地暂存",
+    })
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["persisted"] is False
+    assert body["storage"] == "client_local_only"

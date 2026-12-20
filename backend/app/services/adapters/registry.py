@@ -116,9 +116,9 @@ def invoke_remote(
         verify_fn=verify_fn,
     )
     if status >= 400:
-        raise AdapterProtocolError(
-            f"{adapter} 返回 HTTP {status}: {json_preview(payload, limit=500)}"
-        )
+        # Keep upstream response bodies out of exception text; they may contain
+        # internal details and are persisted into client-visible traces.
+        raise AdapterProtocolError(f"{adapter} 返回 HTTP {status}")
     if adapter == "dify":
         return dify_adapter.invoke(
             agent_id=agent_id, session_id=session_id, input_text=input_text,

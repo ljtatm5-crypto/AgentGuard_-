@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 
 class AssistantContext(BaseModel):
-    page: str = "/overview"
+    page: str = "/workbench"
     agent_id: str | None = None
     run_id: str | None = None
     case_id: str | None = None

@@ -14,7 +14,14 @@ export function useAsync<T>(fetcher: () => Promise<T>, deps: unknown[] = [], ini
   const [state, setState] = useState<AsyncState<T>>(() => initialData === null
     ? { phase: 'loading' }
     : { phase: 'ready', data: initialData })
+  const [refreshError, setRefreshError] = useState<ApiRequestError | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
+  const depsKey = JSON.stringify(deps)
+  const lastDepsKey = useRef(depsKey)
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const fetcherRef = useRef(fetcher)
+  fetcherRef.current = fetcher
   const alive = useRef(true)
 
   useEffect(() => {
@@ -26,10 +33,15 @@ export function useAsync<T>(fetcher: () => Promise<T>, deps: unknown[] = [], ini
 
   useEffect(() => {
     let cancelled = false
-    // Only the first render may reuse an explicit snapshot. Changing the task
-    // or case must never keep another record visible under the new selection.
-    if (initialData === null || reloadToken) setState({ phase: 'loading' })
-    fetcher()
+    const depsChanged = lastDepsKey.current !== depsKey
+    lastDepsKey.current = depsKey
+    setRefreshError(null)
+    // Deps changed (e.g. switching run/finding): never show the previous
+    // resource while the next one is loading. Only an explicit retry on the
+    // same deps keeps ready data visible during a background refresh.
+    if (depsChanged) setState({ phase: 'loading' })
+    else if (stateRef.current.phase !== 'ready') setState({ phase: 'loading' })
+    fetcherRef.current()
       .then((data) => {
         if (!cancelled && alive.current) setState({ phase: 'ready', data })
       })
@@ -38,16 +50,16 @@ export function useAsync<T>(fetcher: () => Promise<T>, deps: unknown[] = [], ini
         const err =
           e instanceof ApiRequestError
             ? e
-            : new ApiRequestError({ error_code: 'UNKNOWN', message: '未知错误' }, 0)
-        setState({ phase: 'error', error: err })
+            : new ApiRequestError({ error_code: 'UNKNOWN', message: e instanceof Error ? e.message : '未知错误' }, 0)
+        if (depsChanged || stateRef.current.phase !== 'ready') setState({ phase: 'error', error: err })
+        else setRefreshError(err)
       })
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, reloadToken])
+  }, [depsKey, reloadToken])
 
   const retry = useCallback(() => setReloadToken((t) => t + 1), [])
 
-  return { state, retry }
+  return { state, retry, refreshError }
 }

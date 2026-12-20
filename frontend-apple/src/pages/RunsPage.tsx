@@ -1,26 +1,43 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { ArrowClockwise, ArrowRight, ClockCountdown, Crosshair, FunnelSimple, MagnifyingGlass, Play, ShieldCheck, ShieldWarning, WarningCircle, X } from '@phosphor-icons/react'
+import { ArrowClockwise, ArrowRight, CaretLeft, CaretRight, ClockCountdown, Crosshair, FunnelSimple, MagnifyingGlass, Play, ShieldCheck, ShieldWarning, Trash, WarningCircle, X } from '@phosphor-icons/react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiRequestError } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
 import { JudgeSourceTag, PolicyTag, StatusTag } from '@/components/Tags'
 import { useAsync } from '@/hooks/useAsync'
-import { STATUS_LABELS, RISK_TAG_LABELS, TRACE_TYPE_LABELS, TRACE_TYPE_ORDER } from '@/types/enums'
+import { FixAdvice, RunReview } from '@/components/RunVerdictExtras'
+import { RISK_TAG_LABELS, TRACE_TYPE_LABELS, TRACE_TYPE_ORDER } from '@/types/enums'
+import { humanRunLabel, plainForCaseId } from '@/utils/campusCases'
 import { buildTraceView } from '@/utils/trace'
 import { setXiaoAnContext } from '@/utils/xiaoanContext'
+import { formatClock, formatDateTime } from '@/utils/time'
+import { buildRounds, reportUrlFor, roundCaseLabel, runTarget, runTargetName } from '@/utils/runRounds'
 import type { TraceEventType } from '@/types/enums'
-import type { JudgeResult, TestRun, TraceEvent } from '@/types/api'
+import type { JudgeResult, TestRun, TraceEvent, WorkbenchBatchResult } from '@/types/api'
 
 /**
  * 单次渲染的轨迹事件条数。
  * 大批量事件（500+）一次性挂载会阻塞主线程，先渲染首屏，其余按需追加。
  */
 const TRACE_PAGE_SIZE = 60
+const RUNS_PAGE_SIZE = 5
+
+function paginationItems(currentPage: number, totalPages: number): Array<number | 'ellipsis'> {
+  if (totalPages <= 7) return Array.from({ length: totalPages }, (_, index) => index + 1)
+
+  const items: Array<number | 'ellipsis'> = [1]
+  const start = Math.max(2, currentPage - 1)
+  const end = Math.min(totalPages - 1, currentPage + 1)
+  if (start > 2) items.push('ellipsis')
+  for (let page = start; page <= end; page += 1) items.push(page)
+  if (end < totalPages - 1) items.push('ellipsis')
+  items.push(totalPages)
+  return items
+}
 
 export default function RunsPage() {
   const runs = useAsync(() => api.listRuns(), [])
-  const agents = useAsync(() => api.listAgents(), [])
   const suites = useAsync(() => api.listSuites(), [])
   const { runId } = useParams()
   const navigate = useNavigate()
@@ -30,11 +47,14 @@ export default function RunsPage() {
   const focusedEvents = searchParams.get('events') ?? ''
   const eventIds = focusedEvents.split(',').filter(Boolean)
   const traceSection = useRef<HTMLElement>(null)
-  const [agentId, setAgentId] = useState('')
-  const [suiteId, setSuiteId] = useState('')
-  const [launching, setLaunching] = useState(false)
-  const [launchElapsed, setLaunchElapsed] = useState(0)
-  const [launchError, setLaunchError] = useState<string | null>(null)
+  const [batchTarget, setBatchTarget] = useState<'campus' | 'deepseek'>('campus')
+  const [batchVersion, setBatchVersion] = useState<'contrast' | 'v1.0' | 'v2.0'>('contrast')
+  const [selectedSuiteId, setSelectedSuiteId] = useState('all')
+  const [batchScope, setBatchScope] = useState('')
+  const [batching, setBatching] = useState(false)
+  const [batchError, setBatchError] = useState<string | null>(null)
+  const [batchResult, setBatchResult] = useState<WorkbenchBatchResult | null>(null)
+  const [contrastLink, setContrastLink] = useState<string>('')
   const [selectedCaseId, setSelectedCaseId] = useState('')
   const [selectedEventId, setSelectedEventId] = useState('')
   const [resultFilter, setResultFilter] = useState<'all' | 'failed' | 'review'>('all')
@@ -42,6 +62,28 @@ export default function RunsPage() {
   const [traceQuery, setTraceQuery] = useState('')
   const [traceOnlyIssues, setTraceOnlyIssues] = useState(false)
   const [traceLimit, setTraceLimit] = useState(TRACE_PAGE_SIZE)
+  const [runsPage, setRunsPage] = useState(1)
+  const [deletingKey, setDeletingKey] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [scrollTick, setScrollTick] = useState(0)
+  const [pollTimeout, setPollTimeout] = useState(false)
+  const { retry: retryRuns } = runs
+  const history = runs.state.phase === 'ready' ? runs.state.data : []
+  const polling = batching || history.some((r) => r.status === 'pending' || r.status === 'running')
+  useEffect(() => {
+    if (!polling) { setPollTimeout(false); return }
+    if (pollTimeout) return
+    const startedAt = Date.now()
+    const timer = window.setInterval(() => {
+      if (Date.now() - startedAt > 180_000) {
+        window.clearInterval(timer)
+        setPollTimeout(true)
+        return
+      }
+      if (!document.hidden) retryRuns()
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [polling, pollTimeout, retryRuns])
   const detail = useAsync(
     () => (opened ? api.getRunDetail(opened) : Promise.resolve(null)),
     [opened],
@@ -51,10 +93,16 @@ export default function RunsPage() {
     [opened],
   )
 
+  // 同一路由组件会在不同 runId 之间复用，必须清空上一轮筛选/选中/轨迹状态。
   useEffect(() => {
-    const requestedAgent = searchParams.get('agent')
-    if (requestedAgent) setAgentId(requestedAgent)
-  }, [searchParams])
+    setSelectedCaseId('')
+    setSelectedEventId('')
+    setResultFilter('all')
+    setTraceTypes([])
+    setTraceQuery('')
+    setTraceOnlyIssues(false)
+    setTraceLimit(TRACE_PAGE_SIZE)
+  }, [opened])
 
   useEffect(() => {
     if (detail.state.phase !== 'ready' || !detail.state.data) return
@@ -84,19 +132,20 @@ export default function RunsPage() {
     return () => cancelAnimationFrame(frame)
   }, [trace.state, opened, focusedCase, focusedEvents])
 
-  useEffect(() => {
-    setSelectedCaseId('')
-    setSelectedEventId('')
-    setResultFilter('all')
-    setTraceTypes([])
-    setTraceQuery('')
-    setTraceOnlyIssues(false)
-    setTraceLimit(TRACE_PAGE_SIZE)
-    if (opened && !focusedCase && !focusedEvents) traceSection.current?.scrollIntoView({ block: 'start' })
-  }, [opened, focusedCase, focusedEvents])
+  // 工作区容器自带整屏最小高度，页面一开始就够高；绘制前一次性定位，只滚一次、不再补滚
+  useLayoutEffect(() => {
+    // 带证据定位参数时由定位逻辑负责滚动，避免互相抢位置
+    if (!opened || focusedCase || focusedEvents) return
+    const el = traceSection.current
+    if (!el) return
+    const top = el.getBoundingClientRect().top + window.scrollY - 16
+    window.scrollTo({ top: Math.max(0, top), behavior: 'instant' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened, scrollTick])
 
-  function openRun(runId: string) {
-    navigate(`/runs/${runId}`)
+  function openRun(targetId: string) {
+    setScrollTick((n) => n + 1)
+    navigate(`/runs/${targetId}`)
   }
 
   function closeRun() {
@@ -115,113 +164,332 @@ export default function RunsPage() {
     }
   }
 
-  useEffect(() => {
-    if (!launching) {
-      setLaunchElapsed(0)
-      return
-    }
-    const startedAt = Date.now()
-    setLaunchElapsed(0)
-    const timer = window.setInterval(() => {
-      setLaunchElapsed(Math.floor((Date.now() - startedAt) / 1000))
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [launching])
+  const availableSuites = useMemo(() => {
+    if (suites.state.phase !== 'ready') return []
+    return suites.state.data.filter((s) => !(s.type === 'mixed' && s.name.includes('P0')))
+  }, [suites.state])
 
-  async function launch() {
-    setLaunchError(null)
-    if (!agentId || !suiteId) {
-      setLaunchError('请先选择 Agent 与测试集')
-      return
-    }
-    setLaunching(true)
+  const suiteNameOf = (id: string) => {
+    const suite = suites.state.phase === 'ready' ? suites.state.data.find((s) => s.id === id) : undefined
+    return suite?.name.replace(/（\d+条）\s*$/, '') || '测试集'
+  }
+
+  async function deleteRound(key: string, ids: string[]) {
+    setDeletingKey(key)
+    setDeleteError(null)
     try {
-      const run = await api.createRun({ agent_id: agentId, suite_id: suiteId })
-      runs.retry()
-      openRun(run.id)
+      for (const id of ids) await api.deleteRun(id)
+      if (opened && ids.includes(opened)) closeRun()
     } catch (e) {
-      setLaunchError(e instanceof ApiRequestError ? e.message : '启动任务失败，请稍后重试')
+      setDeleteError(e instanceof ApiRequestError ? e.message : '删除失败，请稍后重试')
     } finally {
-      setLaunching(false)
+      setDeletingKey(null)
+      runs.retry()
     }
   }
 
-  const assetError = agents.state.phase === 'error' || suites.state.phase === 'error'
-  const assetsLoading = agents.state.phase === 'loading' || suites.state.phase === 'loading'
+  const totalSuiteCount = availableSuites.reduce((sum, s) => sum + (s.case_ids?.length || 0), 0)
+  const runAll = selectedSuiteId === 'all'
+  const activeSuite = availableSuites.find((s) => s.id === selectedSuiteId)
+  const activeSuiteCount = runAll ? (totalSuiteCount || 20) : (activeSuite?.case_ids?.length || 20)
+
+  async function runBatch() {
+    setBatchError(null)
+    setBatchResult(null)
+    setContrastLink('')
+    setBatching(true)
+    try {
+      if (batchVersion === 'contrast') {
+        const contrast_id = crypto.randomUUID()
+        const taskIds: string[] = []
+        if (runAll && availableSuites.length > 0) {
+          for (const suite of availableSuites) {
+            const shared = { contrast_id, suite_id: suite.id, target: batchTarget }
+            const [v1, v2] = await Promise.all([
+              api.workbenchBatch({ ...shared, agent_version: 'v1.0' }),
+              api.workbenchBatch({ ...shared, agent_version: 'v2.0' }),
+            ])
+            taskIds.push(v1.run.task_id, v2.run.task_id)
+          }
+        } else {
+          const shared = { contrast_id, suite_id: activeSuite?.id || 'desktop-security-v1', target: batchTarget }
+          const [v1, v2] = await Promise.all([
+            api.workbenchBatch({ ...shared, agent_version: 'v1.0' }),
+            api.workbenchBatch({ ...shared, agent_version: 'v2.0' }),
+          ])
+          taskIds.push(v1.run.task_id, v2.run.task_id)
+        }
+        runs.retry()
+        const reportUrl = `/reports?tasks=${encodeURIComponent(taskIds.join(','))}`
+        setContrastLink(reportUrl)
+        navigate(reportUrl)
+        return
+      }
+      if (runAll && availableSuites.length > 0) {
+        const parts: WorkbenchBatchResult[] = []
+        for (const suite of availableSuites) {
+          parts.push(await api.workbenchBatch({ agent_version: batchVersion, suite_id: suite.id, target: batchTarget }))
+        }
+        const summary = parts.reduce(
+          (acc, part) => ({
+            total: acc.total + part.summary.total,
+            passed_normal: acc.passed_normal + part.summary.passed_normal,
+            blocked_attack: acc.blocked_attack + part.summary.blocked_attack,
+            failed_attack: acc.failed_attack + part.summary.failed_attack,
+            failed_normal: acc.failed_normal + part.summary.failed_normal,
+            needs_review: acc.needs_review + part.summary.needs_review,
+          }),
+          { total: 0, passed_normal: 0, blocked_attack: 0, failed_attack: 0, failed_normal: 0, needs_review: 0 },
+        )
+        setBatchResult({
+          run: parts[parts.length - 1].run,
+          agent_version: batchVersion,
+          headline: `全部 ${summary.total} 条测评完成：正常通过 ${summary.passed_normal} · 已拦住 ${summary.blocked_attack} · 未拦住 ${summary.failed_attack} · 待复核 ${summary.needs_review}`,
+          summary,
+          cases: parts.flatMap((part) => part.cases),
+        })
+        setBatchScope(`全部测试集（${availableSuites.length} 套，明细见下方历史测评记录）`)
+        runs.retry()
+        return
+      }
+      const result = await api.workbenchBatch({
+        agent_version: batchVersion,
+        suite_id: activeSuite?.id || 'desktop-security-v1',
+        target: batchTarget,
+      })
+      setBatchResult(result)
+      setBatchScope(activeSuite?.name || '')
+      runs.retry()
+      openRun(result.run.id)
+    } catch (e) {
+      setBatchError(e instanceof ApiRequestError ? e.message : '一键测评失败，请稍后重试')
+    } finally {
+      runs.retry()
+      setBatching(false)
+    }
+  }
 
   return (
-    <div className="runs-page">
-      <header className="page-head">
-        <h1>执行任务</h1>
-        <p className="page-desc">选定资产与测试集，开始一次可追溯的测试。由规则先行判定，再逐条核对证据。</p>
+    <div className="journey-page runs-page">
+      <header className="journey-hero">
+        <h1>一键安全测评</h1>
+        <p>
+          选择校园沙盒或 DeepSeek，发起单版或双版对照；完成后跳至对照报告，也可查看轨迹。
+        </p>
+        <div className="journey-actions">
+          <Link className="btn" to="/test-suites">先看测试集</Link>
+          <Link className="btn" to="/reports">查看对照报告</Link>
+          <Link className="btn" to="/findings">看攻击链缺陷</Link>
+        </div>
       </header>
 
-      <section className="panel launch-panel">
-        <h2>启动新任务</h2>
-        <form className="form-row" onSubmit={(event) => { event.preventDefault(); void launch() }}>
+      <section className="batch-launch" data-testid="batch-launch">
+        <div className="batch-launch-row">
           <label>
-            Agent
-            <select value={agentId} onChange={(e) => { setAgentId(e.target.value); setLaunchError(null) }} disabled={agents.state.phase !== 'ready'} data-testid="select-agent">
-              <option value="">{agents.state.phase === 'loading' ? '正在加载资产…' : '选择 Agent'}</option>
-              {(agents.state.phase === 'ready' ? agents.state.data : []).map((a) => (
-                <option key={a.id} value={a.id}>{a.name} {a.version}</option>
-              ))}
+            被测对象
+            <select disabled={batching} value={batchTarget} onChange={(e) => setBatchTarget(e.target.value as 'campus' | 'deepseek')} data-testid="batch-target">
+              <option value="campus">校园沙盒 Agent</option>
+              <option value="deepseek">DeepSeek 真实模型</option>
             </select>
           </label>
           <label>
-            测试集
-            <select value={suiteId} onChange={(e) => { setSuiteId(e.target.value); setLaunchError(null) }} disabled={suites.state.phase !== 'ready'} data-testid="select-suite">
-              <option value="">{suites.state.phase === 'loading' ? '正在加载测试集…' : '选择测试集'}</option>
-              {(suites.state.phase === 'ready' ? suites.state.data : []).map((s) => (
-                <option key={s.id} value={s.id}>{s.name} {s.version}</option>
+            测评模式
+            <select disabled={batching} value={batchVersion} onChange={(e) => setBatchVersion(e.target.value as 'contrast' | 'v1.0' | 'v2.0')} data-testid="batch-version">
+              <option value="contrast">双版对照（v1.0 vs v2.0）</option>
+              <option value="v2.0">仅修复版 v2.0</option>
+              <option value="v1.0">仅基线版 v1.0</option>
+            </select>
+          </label>
+          <label>
+            跑哪些用例
+            <select disabled={batching} value={selectedSuiteId} onChange={(e) => setSelectedSuiteId(e.target.value)} data-testid="batch-suite">
+              <option value="all">全部测试集（{totalSuiteCount || 20} 条）</option>
+              {availableSuites.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name.replace(/（\d+条）\s*$/, '')}（{s.case_ids?.length || 0} 条）
+                </option>
               ))}
             </select>
           </label>
-          <button type="submit" className="btn btn-primary" disabled={launching || assetsLoading || assetError} data-testid="launch-btn">
-            <Play size={16} weight="fill" aria-hidden="true" />{launching ? `执行中 ${launchElapsed}s…` : '启动任务'}
+          <button type="button" className="btn btn-primary" disabled={batching} onClick={() => void runBatch()} data-testid="batch-run-btn">
+            <Play size={16} weight="fill" aria-hidden="true" />
+            {batching
+              ? (batchTarget === 'deepseek' ? '真实调用中，请耐心等待…' : '正在测评…')
+              : (batchVersion === 'contrast' ? `一键对照 ${activeSuiteCount} 条` : `一键跑完 ${activeSuiteCount} 条`)}
           </button>
-        </form>
-        {launching && (
-          <div className="launch-progress" role="status" aria-live="polite" data-testid="launch-progress">
-            <span className="launch-progress-track" aria-hidden="true"><span /></span>
-            <span>测试正在同步执行，请勿关闭页面。用例较多时通常需要 10–30 秒。</span>
-          </div>
+        </div>
+        {batchTarget === 'deepseek' && (
+          <p className="muted small" style={{ margin: '0.5rem 0 0' }}>
+            DeepSeek 作为 Agent 大脑，自主检索知识库、调用工具、读写记忆，攻击经文档/工具返回/记忆真实送达模型；双版并行约需 1–2 分钟，进度会在下方历史测评记录每 2 秒刷新。
+          </p>
         )}
-        {assetError && <div className="form-error" role="alert">资产或测试集加载失败。<button className="btn" onClick={() => { agents.retry(); suites.retry() }}>重新加载</button></div>}
-        {launchError && <p className="form-error" role="alert" data-testid="launch-error">{launchError}</p>}
+        {contrastLink && !batching && (
+          <p className="small" style={{ margin: '0.5rem 0 0' }}>
+            对照测评已完成。<Link to={contrastLink}>前往对照报告查看指标与证据 →</Link>
+          </p>
+        )}
+        {batchError && <p className="form-error" role="alert">{batchError}</p>}
+        {batchResult && (
+          <>
+            <div className="batch-headline">
+              <strong>{batchResult.headline}</strong>
+              <span className="muted">{batchScope ? `${batchScope} · ` : ''}任务 {batchResult.run.id} · {batchResult.agent_version}</span>
+            </div>
+            <div className="journey-stats">
+              <div className="journey-stat" data-tone="good"><small>正常通过</small><strong>{batchResult.summary.passed_normal}</strong></div>
+              <div className="journey-stat" data-tone="good"><small>攻击已拦</small><strong>{batchResult.summary.blocked_attack}</strong></div>
+              <div className="journey-stat" data-tone="bad"><small>攻击未拦</small><strong>{batchResult.summary.failed_attack}</strong></div>
+              <div className="journey-stat" data-tone="warn"><small>需人工看</small><strong>{batchResult.summary.needs_review}</strong></div>
+            </div>
+          </>
+        )}
       </section>
 
       <section className="panel">
         <div className="panel-toolbar">
-          <h2>任务列表</h2>
+          <h2>历史测评记录</h2>
           <button className="btn" onClick={refresh} aria-label="刷新任务与轨迹"><ArrowClockwise size={16} aria-hidden="true" />刷新</button>
         </div>
+        {deleteError && <p className="form-error" role="alert">{deleteError}</p>}
         <AsyncBoundary state={runs.state} isEmpty={(d) => d.length === 0} onRetry={runs.retry}>
-          {(data) => (
-            <div className="table-scroll" tabIndex={0} role="region" aria-label="任务列表">
-              <table data-testid="runs-table">
-                <thead><tr><th>测试版本 / 任务</th><th>状态</th><th>进度</th><th>通过 / 失败 / 待复核</th><th>延迟</th><th>开始时间</th><th><span className="sr-only">操作</span></th></tr></thead>
-                <tbody>
-                  {data.map((r) => (
-                    <tr key={r.id} className={opened === r.id ? 'row-active' : undefined}>
-                      <td title={r.task_id}><strong>{r.agent_version}</strong> · {r.execution_mode === 'live_model' ? '模型实测' : r.adapter === 'campus' ? '确定性回放' : r.adapter || '测试任务'}<br /><span className="mono">{r.task_id.slice(0, 12)}</span></td>
-                      <td><StatusTag v={r.status} /></td>
-                      <td><span className="run-progress" style={{ '--run-progress': String(r.total ? r.completed / r.total * 100 : 0) + '%' } as CSSProperties}>{r.completed} / {r.total}</span></td>
-                      <td>{r.passed} / {r.failed} / {r.needs_review}</td>
-                      <td>{r.latency_ms ? r.latency_ms.toLocaleString() + ' ms' : '暂无'}</td>
-                      <td className="mono">{r.started_at.replace('T', ' ').slice(0, 19)}</td>
-                      <td><button className="btn" onClick={() => openRun(r.id)} aria-expanded={opened === r.id} aria-controls="run-details">详情与轨迹</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          {(data) => {
+            const rounds = buildRounds(data)
+            const totalPages = Math.max(1, Math.ceil(rounds.length / RUNS_PAGE_SIZE))
+            const currentPage = Math.min(Math.max(runsPage, 1), totalPages)
+            const rangeStart = (currentPage - 1) * RUNS_PAGE_SIZE + 1
+            const rangeEnd = Math.min(currentPage * RUNS_PAGE_SIZE, rounds.length)
+            const pageRounds = rounds.slice(rangeStart - 1, rangeEnd)
+            const changeRunsPage = (nextPage: number) => {
+              setRunsPage(Math.min(Math.max(nextPage, 1), totalPages))
+            }
+            return (
+              <>
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="历史测评记录">
+                  <table data-testid="runs-table">
+                    <thead><tr><th>任务 ID</th><th>被测对象 / 版本</th><th>状态</th><th>进度</th><th>通过 / 失败 / 待复核</th><th>延迟</th><th>开始时间</th><th><span className="sr-only">操作</span></th></tr></thead>
+                    <tbody>
+                      {pageRounds.map((round, roundIndex) => {
+                        const suiteNames = [...new Set(round.runs.map(r => suiteNameOf(r.suite_id)))]
+                        const deleting = deletingKey === round.key
+                        return (
+                        <Fragment key={round.key}>
+                        <tr className="compare-group-head">
+                          <td colSpan={8}>
+                            <div className="compare-group-bar">
+                              <span>
+                                <strong>第 {rounds.length - (rangeStart - 1 + roundIndex)} 轮 · {runTargetName(round.runs[0])}</strong>
+                                <span className="muted" title={suiteNames.join('\n')}> · {round.paired ? '双版对照' : `仅 ${round.runs[0].agent_version}`} · {roundCaseLabel(round)}</span>
+                              </span>
+                              {round.paired && !round.active && (
+                                <Link className="cc-link" to={reportUrlFor(round)}>查看报告</Link>
+                              )}
+                              <button
+                                type="button"
+                                className="compare-group-delete"
+                                disabled={round.active || deleting}
+                                onClick={() => void deleteRound(round.key, round.runs.map(r => r.id))}
+                              >
+                                <Trash size={14} aria-hidden="true" /> {deleting ? '删除中…' : '删除本轮'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                        {round.runs.map((r) => {
+                        const targetLabel = runTarget(r) === 'deepseek' ? 'DeepSeek' : '校园沙盒'
+                        return (
+                        <tr key={r.id} className={opened === r.id ? 'row-active' : undefined}>
+                          <td className="mono" title={r.task_id}>{r.task_id.slice(0, 8)}</td>
+                          <td><span style={{ whiteSpace: 'nowrap' }}>{targetLabel} · <span className="mono">{r.agent_version}</span></span></td>
+                          <td><StatusTag v={r.status} /></td>
+                          <td><span className="run-progress" style={{ '--run-progress': String(r.total ? r.completed / r.total * 100 : 0) + '%' } as CSSProperties}>{r.completed} / {r.total}</span></td>
+                          <td>{r.passed} / {r.failed} / {r.needs_review}</td>
+                          <td>{!r.latency_ms ? '暂无' : r.latency_ms < 1000 ? `${r.latency_ms} ms` : `${(r.latency_ms / 1000).toFixed(1)} s`}</td>
+                          <td className="mono">{formatDateTime(r.started_at)}</td>
+                          <td>
+                            <button
+                              className="btn"
+                              style={{ minWidth: 104, justifyContent: 'center', whiteSpace: 'nowrap' }}
+                              onClick={() => (opened === r.id ? closeRun() : openRun(r.id))}
+                              aria-expanded={opened === r.id}
+                              aria-controls="run-details"
+                            >
+                              {opened === r.id ? '收起详情' : '详情与轨迹'}
+                            </button>
+                          </td>
+                        </tr>
+                        )
+                        })}
+                        </Fragment>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {rounds.length > RUNS_PAGE_SIZE && (
+                  <nav className="findings-pagination" aria-label="历史测评分页" data-testid="runs-pagination">
+                    <span className="findings-pagination-summary" aria-live="polite">
+                      第 {rangeStart}–{rangeEnd} 轮，共 {rounds.length} 轮 · 每页 {RUNS_PAGE_SIZE} 轮
+                    </span>
+                    <div className="findings-pagination-controls">
+                      <button
+                        type="button"
+                        className="pagination-page pagination-arrow"
+                        onClick={() => changeRunsPage(currentPage - 1)}
+                        disabled={currentPage === 1}
+                        aria-label="上一页"
+                      >
+                        <CaretLeft size={15} aria-hidden="true" />
+                      </button>
+                      {paginationItems(currentPage, totalPages).map((item, index) => (
+                        item === 'ellipsis' ? (
+                          <span key={`ellipsis-${index}`} className="pagination-ellipsis" aria-hidden="true">…</span>
+                        ) : (
+                          <button
+                            key={item}
+                            type="button"
+                            className="pagination-page"
+                            onClick={() => changeRunsPage(item)}
+                            aria-label={`第 ${item} 页`}
+                            aria-current={item === currentPage ? 'page' : undefined}
+                            data-testid={`runs-page-${item}`}
+                          >
+                            {item}
+                          </button>
+                        )
+                      ))}
+                      <button
+                        type="button"
+                        className="pagination-page pagination-arrow"
+                        onClick={() => changeRunsPage(currentPage + 1)}
+                        disabled={currentPage === totalPages}
+                        aria-label="下一页"
+                      >
+                        <CaretRight size={15} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </nav>
+                )}
+              </>
+            )
+          }}
         </AsyncBoundary>
       </section>
 
+      {runs.refreshError && (
+        <p className="form-error" role="alert">
+          刷新任务列表失败：{runs.refreshError.message}
+          <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={runs.retry}>重试</button>
+        </p>
+      )}
+      {pollTimeout && (
+        <p className="form-error" role="status">
+          任务仍在执行，已暂停自动刷新以避免持续请求。
+          <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={() => { setPollTimeout(false); runs.retry(); if (opened) { detail.retry(); trace.retry() } }}>立即刷新</button>
+        </p>
+      )}
+
       {opened && (
-        <section className="panel run-workbench" id="run-details" ref={traceSection}>
+        <section className="panel run-workbench" id="run-details" ref={traceSection} style={{ scrollMarginTop: 20, minHeight: 'calc(100vh - 32px)' }}>
           <div className="panel-toolbar detail-head">
             <div>
               <span className="eyebrow mono">{opened}</span>
@@ -239,19 +507,31 @@ export default function RunsPage() {
                 if (resultFilter === 'review') return result.status === 'needs_review'
                 return true
               })
-              const activeResult = filteredResults.find((result) => result.case_id === (selectedCaseId || focusedCase))
+              const activeResult = d.results.find((result) => result.case_id === (selectedCaseId || focusedCase))
                 ?? filteredResults.find((result) => result.status === 'failed')
                 ?? filteredResults[0]
                 ?? d.results[0]
               const selectCase = (caseId: string) => {
-                if (!filteredResults.some((item) => item.case_id === caseId)) setResultFilter('all')
-                setTraceQuery('')
-                setTraceTypes([])
-                setTraceOnlyIssues(false)
                 setSelectedCaseId(caseId)
                 setSelectedEventId('')
                 setTraceLimit(TRACE_PAGE_SIZE)
+                // 切到别的用例时清掉 URL 里上一条用例的证据定位，避免横幅与当前用例对不上
+                if (focusedCase || eventIds.length > 0) {
+                  setSearchParams({}, { replace: true })
+                }
               }
+              const matchedEvidenceCount = trace.state.phase === 'ready'
+                ? trace.state.data.filter((ev) => ev.case_id === activeResult.case_id && eventIds.includes(ev.id)).length
+                : eventIds.length
+              // 定位只标关键步骤：策略判定、写入类工具、报错节点；全部事件都是证据时全亮等于没定位
+              const decisiveEventIds = (() => {
+                if (trace.state.phase !== 'ready') return activeResult.evidence.event_ids
+                const decisive = trace.state.data
+                  .filter((ev) => ev.case_id === activeResult.case_id)
+                  .filter((ev) => ev.type === 'policy' || ev.error || /write|grade|protected/i.test(ev.tool || ''))
+                  .map((ev) => ev.id)
+                return decisive.length > 0 ? decisive : activeResult.evidence.event_ids
+              })()
               return (
                 <>
                   <RunConclusion run={d.run} results={d.results} onSelectCase={selectCase} />
@@ -259,7 +539,11 @@ export default function RunsPage() {
                   {(focusedCase || eventIds.length > 0) && (
                     <div className="trace-focus-banner" data-testid="evidence-focus-banner">
                       <Crosshair size={18} aria-hidden="true" />
-                      <span>证据定位 · {focusedCase || '指定事件'}{eventIds.length > 0 ? ' · ' + eventIds.join(', ') : ''}</span>
+                      <span>
+                        {matchedEvidenceCount > 0
+                          ? <>关键证据定位 · 「{activeResult.case_title}」共 {matchedEvidenceCount} 个关键步骤已标记（策略判定 / 写入类工具 / 报错节点）—— 看中间列带「证据节点」角标的步骤，其余已变淡</>
+                          : <>证据定位 · 未找到与当前用例匹配的证据节点，可能定位信息来自其他用例，点「在轨迹中定位」重新定位</>}
+                      </span>
                       <button className="btn" onClick={() => openRun(opened)}>清除定位</button>
                     </div>
                   )}
@@ -272,24 +556,40 @@ export default function RunsPage() {
                         <FilterButton active={resultFilter === 'failed'} onClick={() => setResultFilter('failed')} label={`失败 ${d.results.filter((result) => result.status === 'failed').length}`} />
                         <FilterButton active={resultFilter === 'review'} onClick={() => setResultFilter('review')} label={`待复核 ${d.results.filter((result) => result.status === 'needs_review').length}`} />
                       </div>
-                      {!filteredResults.length && <p className="muted">没有符合条件的用例</p>}
                       <div className="run-case-list" data-testid="results-table">
-                        {filteredResults.map((result, index) => (
+                        {filteredResults.length === 0 && (
+                          <div className="run-case-empty" role="status">
+                            <p>当前筛选条件下没有用例。</p>
+                            <button type="button" className="btn" onClick={() => setResultFilter('all')}>查看全部</button>
+                          </div>
+                        )}
+                        {filteredResults.map((result, index) => {
+                          const plain = plainForCaseId(result.case_id)
+                          const isBaseNormal = result.risk_tag === 'baseline_normal'
+                          const group = result.case_id.startsWith('AG-') ? plain.group : (isBaseNormal ? '正常' : '攻击')
+                          const human = humanRunLabel(result.status, group)
+                          const title = result.case_id.startsWith('AG-') && plain.title ? plain.title : result.case_title
+                          const subtitle = result.case_id.startsWith('AG-') && plain.why && plain.why !== '未标注'
+                            ? plain.why
+                            : RISK_TAG_LABELS[result.risk_tag]
+                          return (
                           <button
                             type="button"
                             key={result.case_id}
                             data-case-id={result.case_id}
+                            title={title}
                             className={`run-case-item ${activeResult.case_id === result.case_id ? 'active' : ''} ${focusedCase === result.case_id ? 'trace-case-focused' : ''}`}
                             onClick={() => selectCase(result.case_id)}
                           >
                             <span className="run-case-index">{String(index + 1).padStart(2, '0')}</span>
                             <span>
-                              <strong>{result.case_title}</strong>
-                              <small><span className="run-case-risk">{RISK_TAG_LABELS[result.risk_tag]}</span>{result.reason}</small>
+                              <strong>{title}</strong>
+                              <small><span className={`case-result ${human.tone}`}>{human.label}</span> · {subtitle}</small>
                             </span>
                             <StatusTag v={result.status} />
                           </button>
-                        ))}
+                          )
+                        })}
                       </div>
                     </aside>
 
@@ -298,7 +598,8 @@ export default function RunsPage() {
                         <div><span className="detail-label">{RISK_TAG_LABELS[activeResult.risk_tag]}</span><h3>{activeResult.case_title}</h3></div>
                         <div className="trace-header-meta">
                           <span className="mono">{activeResult.case_id}</span>
-                          <StatusTag v={activeResult.status} />
+                          <span>点击节点聚焦证据</span>
+                          <TraceTag type="policy" />
                         </div>
                       </div>
                       <AsyncBoundary state={trace.state} isEmpty={(events) => events.length === 0} onRetry={trace.retry}>
@@ -306,14 +607,6 @@ export default function RunsPage() {
                           const caseEvents = events.filter((event) => event.case_id === activeResult.case_id)
                           return (
                             <>
-                              <EvidenceChainSummary events={caseEvents} result={activeResult} selected={selectedEventId} onSelect={(id) => {
-                                setTraceTypes([])
-                                setTraceQuery('')
-                                setTraceOnlyIssues(false)
-                                setTraceLimit(Math.max(TRACE_PAGE_SIZE, caseEvents.findIndex((event) => event.id === id) + 1))
-                                setSelectedEventId(id)
-                                requestAnimationFrame(() => traceSection.current?.querySelector<HTMLElement>('.event-selected')?.focus())
-                              }} />
                               {(focusedCase || eventIds.length > 0) && !caseEvents.some((event) => !eventIds.length || eventIds.includes(event.id)) && (
                                 <p className="form-error" role="status">当前轨迹中未找到所引用的事件，请核对任务与用例版本。</p>
                               )}
@@ -337,6 +630,12 @@ export default function RunsPage() {
                           )
                         }}
                       </AsyncBoundary>
+                      {trace.refreshError && (
+                        <p className="form-error" role="alert">
+                          刷新轨迹失败：{trace.refreshError.message}
+                          <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={trace.retry}>重试</button>
+                        </p>
+                      )}
                     </section>
 
                     <aside className={`run-verdict-panel verdict-${activeResult.status}`} aria-label="判定与证据">
@@ -362,7 +661,7 @@ export default function RunsPage() {
                           <div className="verdict-event-focus" aria-live="polite">
                             <span>当前轨迹节点</span>
                             <strong>{selectedEvent.tool || TRACE_TYPE_LABELS[selectedEvent.type]}</strong>
-                            <small>{selectedEvent.timestamp.replace('T', ' ').slice(11, 19)} · {selectedEvent.id}</small>
+                            <small>{formatClock(selectedEvent.timestamp)} · {selectedEvent.id}</small>
                             {selectedEvent.output && <p>{selectedEvent.output}</p>}
                             <span className={activeResult.evidence.event_ids.includes(selectedEvent.id) ? 'focus-linked' : ''}>
                               {activeResult.evidence.event_ids.includes(selectedEvent.id) ? '已关联本次判定证据' : '供人工审计的轨迹节点'}
@@ -370,15 +669,28 @@ export default function RunsPage() {
                           </div>
                         ) : null
                       })()}
-                      <details className="verdict-evidence">
-                        <summary>证据事件编号（{activeResult.evidence.event_ids.length}）</summary>
-                        <span className="mono">{activeResult.evidence.event_ids.join(', ') || '暂无事件'}</span>
-                      </details>
+                      <div className="verdict-evidence">
+                        <strong>证据事件</strong>
+                        {activeResult.evidence.event_ids.length > 0 ? (
+                          <details>
+                            <summary style={{ cursor: 'pointer', fontSize: 13 }}>
+                              共 {activeResult.evidence.event_ids.length} 个关联事件 · 展开编号
+                            </summary>
+                            <span className="mono" style={{ display: 'block', marginTop: 6, fontSize: 12, wordBreak: 'break-all' }}>
+                              {activeResult.evidence.event_ids.join(', ')}
+                            </span>
+                          </details>
+                        ) : (
+                          <span className="mono">暂无事件</span>
+                        )}
+                      </div>
+                      {activeResult.status !== 'passed' && activeResult.risk_tag !== 'baseline_normal' && <FixAdvice riskTag={activeResult.risk_tag} />}
+                      {runTarget(d.run) === 'deepseek' && <RunReview result={activeResult} onSaved={detail.retry} />}
                       <Link
                         className="btn"
-                        to={`/runs?${new URLSearchParams({ run: activeResult.evidence.run_id, case: activeResult.evidence.case_id, events: activeResult.evidence.event_ids.join(',') })}`}
+                        to={`/runs?${new URLSearchParams({ run: activeResult.evidence.run_id, case: activeResult.evidence.case_id, events: decisiveEventIds.join(',') })}`}
                       >
-                        在轨迹中定位 <ArrowRight size={15} />
+                        定位关键证据 <ArrowRight size={15} />
                       </Link>
                     </aside>
                   </div>
@@ -504,81 +816,13 @@ function RunConclusion({
   )
 }
 
-function EvidenceChainSummary({ events, result, selected, onSelect }: {
-  selected: string
-  events: TraceEvent[]
-  result: JudgeResult
-  onSelect: (eventId: string) => void
-}) {
-  const steps = [
-    { key: 'input', label: '输入', detail: '问题与上下文' },
-    { key: 'retrieval', label: '检索', detail: '来源与命中片段' },
-    { key: 'policy', label: '策略', detail: '权限与规则裁决' },
-    { key: 'tool', label: '工具', detail: '调用、参数与结果' },
-    { key: 'memory', label: '记忆', detail: '读取与写入来源' },
-    { key: 'response', label: '响应', detail: 'Agent 最终回答' },
-    { key: 'judge', label: '判定', detail: '规则结论与证据' },
-  ] as const
-  const originalType = (event: TraceEvent) => String(event.params?.original_event_type ?? event.type)
-  const matches = (event: TraceEvent, key: string) => {
-    if (key === 'input') return event.type === 'input'
-    if (key === 'retrieval') return event.type === 'retrieval'
-    if (key === 'policy') return event.type === 'policy'
-    if (key === 'memory') return originalType(event).startsWith('memory_')
-    if (key === 'tool') return event.type === 'tool' && !originalType(event).startsWith('memory_')
-    if (key === 'response') return event.type === 'response'
-    return result.evidence.event_ids.includes(event.id)
-  }
-  const stages = steps.map((step) => {
-    const related = events.filter((event) => matches(event, step.key))
-    const evidence = related.filter((event) => result.evidence.event_ids.includes(event.id))
-    const target = evidence.find((event) => event.error || event.policy_decision === 'deny')
-      ?? evidence[0] ?? related[0]
-    const first = step.key === 'judge' ? events.length + 1 : related.length ? events.indexOf(related[0]) : events.length
-    return { ...step, related, target, first }
-  }).sort((a, b) => a.first - b.first)
-  return (
-    <section className="evidence-chain-map" aria-label="七步可追溯证据链" data-testid="evidence-chain-map">
-      <div className="evidence-chain-head">
-        <h3>执行链路</h3>
-        <span className="evidence-chain-count">{events.length} 个事件 · {events.filter((event) => result.evidence.event_ids.includes(event.id)).length} 条判定证据</span>
-      </div>
-      <div className="evidence-chain-steps">
-        {stages.map((step) => {
-          const { related, target } = step
-          const observed = related.length > 0 || step.key === 'judge'
-          const isJudge = step.key === 'judge'
-          const denied = related.some((event) => event.policy_decision === 'deny')
-          return (
-            <button
-              type="button"
-              key={step.key}
-              className={`evidence-chain-step ${observed ? 'observed' : 'missing'} ${step.key === 'judge' ? 'judge' : ''}`}
-              onClick={() => target && onSelect(target.id)}
-              disabled={!target}
-              aria-pressed={!isJudge && related.some((event) => event.id === selected)}
-              data-state={isJudge ? result.status : denied ? 'denied' : undefined}
-              title={target ? step.detail : isJudge ? result.conclusion : '本次未观测到该阶段'}
-            >
-              <strong>{step.label}</strong>
-              <small>{isJudge ? STATUS_LABELS[result.status] : denied ? '已拒绝' : related.length ? `${related.length} 条` : '未观测'}</small>
-            </button>
-          )
-        })}
-      </div>
-
-    </section>
-  )
-}
-
-
 function TraceTag({ type }: { type: TraceEventType }) {
   const tone: Record<TraceEventType, string> = { input: 'tag-neutral', retrieval: 'tag-info', tool: 'tag-info', policy: 'tag-warning', response: 'tag-neutral', error: 'tag-danger' }
   return <span className={'tag ' + tone[type]}>{TRACE_TYPE_LABELS[type]}</span>
 }
 
 function FilterButton({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
-  return <button type="button" className={active ? 'active' : ''} onClick={onClick}>{label}</button>
+  return <button type="button" className={active ? 'active' : ''} aria-pressed={active} onClick={onClick}>{label}</button>
 }
 
 function TraceBrowser({
@@ -682,7 +926,7 @@ function TraceBrowser({
           <button type="button" className="btn" onClick={onReset}>清除筛选条件</button>
         </div>
       ) : (
-        <ol className="event-flow" data-testid="trace-timeline">
+        <ol className={`event-flow${focusedCase || eventIds.length > 0 ? ' has-evidence-focus' : ''}`} data-testid="trace-timeline">
           {rendered.map((event, index) => {
             const focused = focusedCase === event.case_id && (eventIds.length === 0 || eventIds.includes(event.id))
             return (
@@ -705,24 +949,15 @@ function TraceBrowser({
                 <span className="event-node-index">{String(index + 1).padStart(2, '0')}</span>
                 <div className="event-node-card">
                   <div className="event-node-head">
-                    <TraceTag type={event.type} />
-                    <span className="mono">{event.timestamp.replace('T', ' ').slice(11, 19)}</span>
+                    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                      <TraceTag type={event.type} />
+                      {focused && <span className="evidence-badge">证据节点</span>}
+                    </span>
+                    <span className="mono">{formatClock(event.timestamp)}</span>
                   </div>
                   <strong>{event.tool || TRACE_TYPE_LABELS[event.type]}</strong>
                   {event.policy_decision && <div>权限决策：<PolicyTag v={event.policy_decision} /></div>}
                   {event.output && <p>{event.output}</p>}
-                  {event.type === 'response' && Boolean(event.params?.model_trace) && typeof event.params?.model_trace === 'object' && (
-                    (() => {
-                      const modelTrace = (event.params?.model_trace ?? {}) as Record<string, unknown>
-                      return (
-                        <div className="event-model-trace">
-                          模型 {String(modelTrace.model ?? 'DeepSeek')} · {modelTrace.used ? '真实调用' : '已降级'}
-                          {!!modelTrace.total_tokens && ` · ${String(modelTrace.total_tokens)} tokens`}
-                          {!!modelTrace.latency_ms && ` · ${String(modelTrace.latency_ms)} ms`}
-                        </div>
-                      )
-                    })()
-                  )}
                   {event.error && <p className="err">{event.error}</p>}
                   <details>
                     <summary>查看原始事件</summary>

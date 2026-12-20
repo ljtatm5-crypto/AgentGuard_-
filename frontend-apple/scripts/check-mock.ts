@@ -20,6 +20,7 @@ import { RiskTag } from '../src/types/enums'
 const failures: string[] = []
 
 const runIds = new Set(runs.map((r) => r.id))
+const taskIds = new Set(runs.map((r) => r.task_id))
 const caseIds = new Set(cases.map((c) => c.id))
 const eventIds = new Set(traceEvents.map((e) => e.id))
 
@@ -29,9 +30,15 @@ for (const f of findings) {
   for (const ref of refs) {
     if (!runIds.has(ref.run_id)) failures.push(`${f.id}: run_id ${ref.run_id} 不存在`)
     if (!caseIds.has(ref.case_id)) failures.push(`${f.id}: case_id ${ref.case_id} 不存在`)
-    if (ref.event_ids.length === 0) failures.push(`${f.id}: 证据缺少 event_ids`)
     for (const eid of ref.event_ids) {
       if (!eventIds.has(eid)) failures.push(`${f.id}: event_id ${eid} 不存在`)
+    }
+  }
+  if (f.evidence.event_ids.length === 0) failures.push(`${f.id}: 缺陷证据缺少 event_ids`)
+  for (const node of f.chain) {
+    // 修复建议节点与推断节点允许没有直接事件，页面会标注为 inferred 并开放人工复核。
+    if (node.evidence.event_ids.length === 0 && node.kind !== 'fix' && node.basis !== 'inferred') {
+      failures.push(`${f.id}: 节点 ${node.id} 缺少 event_ids`)
     }
   }
 }
@@ -68,7 +75,7 @@ if (JSON.stringify(derivedMetrics) !== JSON.stringify(metrics)) {
   failures.push('导出指标与运行记录重新聚合的结果不一致')
 }
 for (const runId of metrics.computed_from_run_ids) {
-  if (!runIds.has(runId)) failures.push(`指标引用了不存在的运行 ${runId}`)
+  if (!runIds.has(runId) && !taskIds.has(runId)) failures.push(`指标引用了不存在的运行 ${runId}`)
 }
 
 // 附加：轨迹事件必须覆盖六种事件类型

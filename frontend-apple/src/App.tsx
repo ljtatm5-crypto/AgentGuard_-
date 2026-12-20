@@ -2,15 +2,14 @@ import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import AppLayout from '@/layouts/AppLayout'
-import WelcomePage from '@/pages/WelcomePage'
 
-const DashboardPage = lazy(() => import('@/pages/DashboardPage'))
-const AgentsPage = lazy(() => import('@/pages/AgentsPage'))
+const WelcomePage = lazy(() => import('@/pages/WelcomePage'))
+const WorkbenchPage = lazy(() => import('@/pages/WorkbenchPage'))
 const SuitesPage = lazy(() => import('@/pages/SuitesPage'))
 const RunsPage = lazy(() => import('@/pages/RunsPage'))
 const FindingsPage = lazy(() => import('@/pages/FindingsPage'))
 const ReportsPage = lazy(() => import('@/pages/ReportsPage'))
-const SettingsPage = lazy(() => import('@/pages/SettingsPage'))
+const GuidePage = lazy(() => import('@/pages/GuidePage'))
 const NotFoundPage = lazy(() => import('@/pages/NotFoundPage'))
 
 function welcomePage(node: ReactNode) {
@@ -35,16 +34,14 @@ export default function App() {
       <Route path="/" element={welcomePage(<WelcomePage />)} />
       <Route path="/welcome" element={welcomePage(<WelcomePage />)} />
       <Route element={<AppLayout />}>
-        <Route path="/overview" element={page(<DashboardPage />)} />
-        <Route path="/agent-lab" element={<Navigate to="/agents?tab=live" replace />} />
-        <Route path="/agents" element={page(<AgentsPage />)} />
+        <Route path="/workbench" element={page(<WorkbenchPage />)} />
         <Route path="/test-suites" element={page(<SuitesPage />)} />
         <Route path="/suites" element={<Navigate to="/test-suites" replace />} />
-        <Route path="/runs" element={page(<RunsPage />)} />
-        <Route path="/runs/:runId" element={page(<RunsPage />)} />
+        {/* 同一路由承载列表与详情，打开/收起详情时页面不重新挂载，避免列表重载造成跳动 */}
+        <Route path="/runs/:runId?" element={page(<RunsPage />)} />
+        <Route path="/guide" element={page(<GuidePage />)} />
         <Route path="/findings" element={page(<FindingsPage />)} />
         <Route path="/reports" element={page(<ReportsPage />)} />
-        <Route path="/settings" element={page(<SettingsPage />)} />
         <Route path="*" element={page(<NotFoundPage />)} />
       </Route>
     </Routes>

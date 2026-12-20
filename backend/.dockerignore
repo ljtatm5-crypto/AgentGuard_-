@@ -1,0 +1,25 @@
+# Never send local secrets, databases, dependency caches or test outputs to the Docker daemon.
+.env
+.env.*
+.venv
+venv
+__pycache__
+**/__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+*.db
+*.db.*
+*.sqlite
+*.sqlite3
+*.bak
+*.bak-*
+*.log
+*.pyc
+*.pyo
+*.egg-info
+tests
+.pytest_cache
+.git
+.tmp-audit
+.ai-reviews

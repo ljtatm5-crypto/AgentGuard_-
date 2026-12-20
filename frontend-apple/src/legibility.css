@@ -13,12 +13,6 @@
   opacity: .72;
 }
 
-[data-theme="dark"] .app::after {
-  background-image:
-    linear-gradient(rgba(176, 203, 241, .035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(176, 203, 241, .035) 1px, transparent 1px);
-}
-
 .brand-mark {
   position: relative;
 }
@@ -134,10 +128,6 @@ th,
   box-shadow: inset 0 1px 0 var(--edge);
 }
 
-[data-theme="dark"] .trace-signature {
-  background: rgba(255, 255, 255, .035);
-}
-
 .trace-signature-head {
   display: flex;
   align-items: center;
@@ -239,10 +229,6 @@ th,
   border-radius: 12px;
   background: rgba(255, 255, 255, .38);
   box-shadow: inset 0 1px 0 var(--edge);
-}
-
-[data-theme="dark"] .hero-feature {
-  background: rgba(255, 255, 255, .045);
 }
 
 .hero-feature > b {

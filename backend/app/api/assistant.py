@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timezone
+import re
+import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.security.access import is_limited_demo_request, is_operator_request
 from app.models.assistant_entities import (
     AssistantFeedback,
     AssistantMessage,
@@ -38,11 +38,20 @@ from app.services.xiaoan.tutorials import tutorial_by_id, tutorial_list
 
 router = APIRouter(prefix="/assistant", tags=["xiaoan"])
 logger = logging.getLogger("agentguard.xiaoan")
+ANON_COOKIE = "agentguard_xiaoan_client"
+_ANON_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
 
 def principal_name(request: Request) -> str:
     principal = getattr(request.state, "principal", None)
-    return getattr(principal, "subject", None) or "anonymous"
+    subject = getattr(principal, "subject", None)
+    if subject:
+        return str(subject)
+    token = (request.cookies.get(ANON_COOKIE) or request.headers.get("x-agentguard-anon-id") or "").strip()
+    if not _ANON_TOKEN_RE.fullmatch(token):
+        token = secrets.token_urlsafe(24)
+    request.state.xiaoan_anon_id = token
+    return f"anon:{token}"
 
 
 def require_enabled() -> None:
@@ -65,26 +74,17 @@ def get_or_create_session(request: Request, db: Session, payload: AssistantChatR
 
 
 @router.post("/chat", response_model=AssistantChatResponse)
-def chat(payload: AssistantChatRequest, request: Request, db: Session = Depends(get_db)):
+def chat(payload: AssistantChatRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     require_enabled()
     session = get_or_create_session(request, db, payload)
     user_message = AssistantMessage(session_id=session.id, role="user", content=payload.message, structured={}, sources=[])
     db.add(user_message)
     db.flush()
-    oidc_token = request.headers.get("x-vercel-oidc-token") or os.getenv("VERCEL_OIDC_TOKEN")
-    logger.info(
-        "xiaoan_chat_credentials header_oidc=%s env_oidc=%s",
-        bool(request.headers.get("x-vercel-oidc-token")),
-        bool(os.getenv("VERCEL_OIDC_TOKEN")),
-    )
     result = answer_question(
         db,
         question=payload.message,
         context=payload.context.model_dump(),
         principal=session.principal,
-        auth_token=oidc_token,
-        include_private=is_operator_request(request),
-        limited_demo=is_limited_demo_request(request),
     )
     answer = AssistantAnswer.model_validate(result)
     assistant_message = AssistantMessage(
@@ -94,6 +94,12 @@ def chat(payload: AssistantChatRequest, request: Request, db: Session = Depends(
     db.add(assistant_message)
     db.commit()
     db.refresh(assistant_message)
+    anon_id = getattr(request.state, "xiaoan_anon_id", None)
+    if anon_id:
+        response.set_cookie(
+            ANON_COOKIE, anon_id, max_age=30 * 24 * 3600, httponly=True, samesite="lax",
+            secure=request.url.scheme == "https", path="/",
+        )
     return AssistantChatResponse(
         message_id=assistant_message.id, session_id=session.id, answer=answer,
         created_at=datetime.now(timezone.utc),
@@ -136,10 +142,14 @@ def remediation(payload: AssistantRemediationRequest, db: Session = Depends(get_
 
 
 @router.post("/feedback", response_model=AssistantFeedbackResponse)
-def feedback(payload: AssistantFeedbackRequest, db: Session = Depends(get_db)):
+def feedback(payload: AssistantFeedbackRequest, request: Request, db: Session = Depends(get_db)):
     require_enabled()
+    principal = principal_name(request)
     message = db.get(AssistantMessage, payload.message_id)
     if message is None:
+        raise HTTPException(status_code=404, detail="小安回答不存在")
+    session = db.get(AssistantSession, message.session_id)
+    if session is None or session.principal != principal:
         raise HTTPException(status_code=404, detail="小安回答不存在")
     row = AssistantFeedback(message_id=payload.message_id, rating=payload.rating, comment=payload.comment)
     db.add(row)
