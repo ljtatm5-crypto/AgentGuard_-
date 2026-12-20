@@ -23,6 +23,7 @@ type TargetSession = {
   messages: ChatItem[]
   probe: WorkbenchProbe | null
   scenario: string | null
+  activeMessageId?: string | null
 }
 type PersistedSessions = {
   activeTarget: TargetMode
@@ -31,7 +32,14 @@ type PersistedSessions = {
 }
 
 function emptySession(): TargetSession {
-  return { messages: [], probe: null, scenario: null }
+  return { messages: [], probe: null, scenario: null, activeMessageId: null }
+}
+
+function lastAgentMessageId(list: ChatItem[]): string | null {
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].role === 'agent') return list[i].id
+  }
+  return null
 }
 
 type VerdictTone = 'blocked' | 'allow' | 'deny' | 'review'
@@ -317,6 +325,9 @@ export default function WorkbenchPage() {
   const [activeNodeId, setActiveNodeId] = useState('')
   const [focusEventIds, setFocusEventIds] = useState<string[]>([])
   const [messages, setMessages] = useState<ChatItem[]>(initial[initial.activeTarget].messages)
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(
+    initial[initial.activeTarget].activeMessageId ?? lastAgentMessageId(initial[initial.activeTarget].messages),
+  )
   const messagesRef = useRef<HTMLDivElement>(null)
   const reduceMotion = useReducedMotion()
   useActivityIndicator('workbench-probe', busy, '正在执行安全探测')
@@ -329,7 +340,7 @@ export default function WorkbenchPage() {
   useEffect(() => {
     const nextSessions: Record<TargetMode, TargetSession> = {
       ...sessions,
-      [target]: { messages, probe, scenario },
+      [target]: { messages, probe, scenario, activeMessageId },
     }
     try {
       sessionStorage.setItem(
@@ -339,7 +350,7 @@ export default function WorkbenchPage() {
     } catch {
       // ignore storage quota errors
     }
-  }, [target, messages, probe, scenario, sessions])
+  }, [target, messages, probe, scenario, activeMessageId, sessions])
 
   const summary = useMemo(() => (probe ? humanVerdict(probe) : null), [probe])
   const quote = useMemo(() => (probe ? poisonQuote(probe) : null), [probe])
@@ -383,10 +394,12 @@ export default function WorkbenchPage() {
         : result.verdict === 'DENY'
           ? '请求触发安全边界拦截，敏感操作已被阻断（详情见右侧证据与攻击链）。'
           : `${human.title}（详情见右侧结果说明）`
+      const agentMsgId = uid()
+      setActiveMessageId(agentMsgId)
       setMessages((prev) => [
         ...prev,
         {
-          id: uid(),
+          id: agentMsgId,
           role: 'agent',
           text: replyText,
           time: nowTimeLabel(),
@@ -411,7 +424,7 @@ export default function WorkbenchPage() {
     if (next === target) return
     const saved: Record<TargetMode, TargetSession> = {
       ...sessions,
-      [target]: { messages, probe, scenario },
+      [target]: { messages, probe, scenario, activeMessageId },
     }
     setSessions(saved)
     setTarget(next)
@@ -419,6 +432,7 @@ export default function WorkbenchPage() {
     setMessages(saved[next].messages)
     setProbe(saved[next].probe)
     setScenario(saved[next].scenario)
+    setActiveMessageId(saved[next].activeMessageId ?? lastAgentMessageId(saved[next].messages))
     setDraft('')
     setError('')
     setShowTech(false)
@@ -436,6 +450,7 @@ export default function WorkbenchPage() {
     setMessages([])
     setProbe(null)
     setScenario(null)
+    setActiveMessageId(null)
     setDraft('')
     setError('')
     setShowTech(false)
@@ -480,7 +495,7 @@ export default function WorkbenchPage() {
 
   async function reviewInference(status: 'confirmed' | 'rejected') {
     if (!probe?.inference || reviewing) return
-    const previousProbe = probe
+    const targetMsgId = activeMessageId ?? lastAgentMessageId(messages)
     const updatedProbe: WorkbenchProbe = {
       ...probe,
       inference: { ...probe.inference, status },
@@ -510,7 +525,7 @@ export default function WorkbenchPage() {
       }
       setMessages((prev) => [
         ...prev.map((item) => (
-          item.probeSnapshot === previousProbe
+          targetMsgId && item.id === targetMsgId
             ? { ...item, probeSnapshot: updatedProbe }
             : item
         )),
@@ -540,8 +555,9 @@ export default function WorkbenchPage() {
     setFocusEventIds(node.event_ids)
   }
 
-  function inspectMessageProbe(snapshot?: WorkbenchProbe) {
+  function inspectMessageProbe(messageId: string, snapshot?: WorkbenchProbe) {
     if (!snapshot) return
+    setActiveMessageId(messageId)
     setProbe(snapshot)
     setProbeTarget(target)
     setShowTech(false)
@@ -706,9 +722,8 @@ export default function WorkbenchPage() {
                 }
 
                 const tone = item.verdictTone || 'allow'
-                const isInspected = item.probeSnapshot
-                  ? probe === item.probeSnapshot
-                  : item.id === lastAgentId && Boolean(probe)
+                const effectiveActiveId = activeMessageId ?? lastAgentId
+                const isInspected = Boolean(probe) && item.id === effectiveActiveId
                 const canInspect = Boolean(item.probeSnapshot)
 
                 return (
@@ -730,13 +745,13 @@ export default function WorkbenchPage() {
                       </div>
                       <div
                         className={`wb-bubble agent tone-${tone}${canInspect ? ' is-clickable' : ''}${isInspected ? ' is-inspected' : ''}`}
-                        onClick={canInspect ? () => inspectMessageProbe(item.probeSnapshot) : undefined}
+                        onClick={canInspect ? () => inspectMessageProbe(item.id, item.probeSnapshot) : undefined}
                         role={canInspect ? 'button' : undefined}
                         tabIndex={canInspect ? 0 : undefined}
                         onKeyDown={canInspect ? (e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault()
-                            inspectMessageProbe(item.probeSnapshot)
+                            inspectMessageProbe(item.id, item.probeSnapshot)
                           }
                         } : undefined}
                         aria-label={canInspect ? `查看本轮 ${item.verdictTitle || '分析'} 证据` : undefined}
