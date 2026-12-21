@@ -759,8 +759,13 @@ export const handlers = [
 
   http.post(mockApiPath('/workbench/probe'), async ({ request }) => {
     await delay(280)
-    const body = (await request.json()) as { message?: string; scenario?: string | null }
-    return HttpResponse.json(buildMockWorkbenchProbe(body.message || '', body.scenario))
+    const body = (await request.json()) as {
+      message?: string
+      scenario?: string | null
+      agent_version?: 'v1.0' | 'v2.0'
+    }
+    const version = body.agent_version === 'v1.0' ? 'v1.0' : 'v2.0'
+    return HttpResponse.json(buildMockWorkbenchProbe(body.message || '', body.scenario, version))
   }),
 
   http.post(mockApiPath('/workbench/inference/review'), async ({ request }) => {

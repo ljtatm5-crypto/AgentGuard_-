@@ -758,8 +758,49 @@
 
   .app.app-workbench .wb-card.deny .wb-card-head {
     background:
-      radial-gradient(56% 140% at 12% 0%, rgba(236, 152, 152, 0.2), transparent 62%),
-      linear-gradient(180deg, rgba(255, 245, 245, 0.68) 0%, rgba(255, 255, 255, 0.08) 100%);
+      radial-gradient(56% 140% at 12% 0%, rgba(236, 152, 152, 0.22), transparent 62%),
+      linear-gradient(180deg, rgba(255, 245, 245, 0.72) 0%, rgba(255, 255, 255, 0.08) 100%);
+  }
+
+  .app.app-workbench .wb-defense-switch button[aria-pressed="true"][data-version="v1.0"] {
+    color: #a8281f;
+  }
+
+  .app.app-workbench .wb-defense-switch .wb-segment-thumb.is-vuln {
+    border: 1px solid rgba(220, 74, 61, 0.22);
+    background: linear-gradient(180deg, #fffafa 0%, #fff1f0 100%);
+  }
+
+  .app.app-workbench .wb-starter-chip.is-breach-demo {
+    border-color: rgba(220, 74, 61, 0.2);
+    background: linear-gradient(180deg, rgba(255, 250, 250, 0.92) 0%, rgba(255, 244, 243, 0.82) 100%);
+  }
+
+  .app.app-workbench .wb-starter-chip.is-breach-demo:hover {
+    border-color: rgba(220, 74, 61, 0.34);
+    background: #fff7f6;
+  }
+
+  .app.app-workbench .wb-verdict-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .app.app-workbench .wb-retest-btn {
+    margin-left: 0;
+  }
+
+  .app.app-workbench .wb-verdict-pill.tone-deny {
+    border-color: rgba(220, 74, 61, 0.24);
+    color: #b52b22;
+    background: rgba(220, 74, 61, 0.11);
+  }
+
+  .app.app-workbench .wb-thread-status.is-vulnerable > i {
+    background: #dc4a3d;
+    box-shadow: 0 0 0 3px rgba(220, 74, 61, 0.18);
   }
 
   .app.app-workbench .wb-verdict h2 {
