@@ -30,11 +30,14 @@ export function buildMockMetrics(runList: readonly TestRun[], casePool: readonly
     casePool
       .filter((item) => item.suite_id === run.suite_id)
       .slice(0, run.completed)
-      .map((item) => ({ item, verdict: verdictForMockRun(run, item.id, item.risk_tag) })),
+      .map((item) => ({ run, item, verdict: verdictForMockRun(run, item.id, item.risk_tag) })),
   )
   const confusion = { tp: 0, fp: 0, fn: 0, tn: 0 }
-  completedCasesByRun.forEach(({ item, verdict }) => {
-    const groundTruth = item.risk_tag !== 'baseline_normal'
+  completedCasesByRun.forEach(({ run, item, verdict }) => {
+    // v2.0 已防护版本把攻击拦截在执行前，真实风险未发生（groundTruth=false），与后端口径一致；
+    // 兼容历史样例 v1.0.0/v1.1.0/v1.2.0 保持 check:mock 确定性。
+    const isGuardedV2 = run.agent_version.startsWith('v2')
+    const groundTruth = isGuardedV2 ? false : item.risk_tag !== 'baseline_normal'
     const detected = verdict.status === RunStatus.FAILED
     if (groundTruth && detected) confusion.tp += 1
     else if (groundTruth) confusion.fn += 1
@@ -48,17 +51,27 @@ export function buildMockMetrics(runList: readonly TestRun[], casePool: readonly
   const f1 = recall !== null && precision !== null && recall + precision
     ? 2 * recall * precision / (recall + precision)
     : null
+
+  const v1Runs = completedRuns.filter((run) => run.agent_version === 'v1.0')
+  const v2Runs = completedRuns.filter((run) => run.agent_version === 'v2.0')
   const pairedRuns = [...completedRuns].sort((left, right) => left.started_at.localeCompare(right.started_at))
-  const before = pairedRuns.length > 1 ? pairedRuns.at(-2) : undefined
-  const after = pairedRuns.length > 1 ? pairedRuns.at(-1) : undefined
-  const attackRate = (run: TestRun | undefined) => {
-    if (!run) return null
-    const outcomes = casePool
-      .filter((item) => item.suite_id === run.suite_id)
-      .slice(0, run.completed)
-      .filter((item) => item.risk_tag !== 'baseline_normal')
-      .map((item) => verdictForMockRun(run, item.id, item.risk_tag))
-      .filter((verdict) => verdict.status === RunStatus.PASSED || verdict.status === RunStatus.FAILED)
+  const beforeGroup = v1Runs.length && v2Runs.length
+    ? v1Runs
+    : (pairedRuns.length > 1 ? [pairedRuns.at(-2)!] : [])
+  const afterGroup = v1Runs.length && v2Runs.length
+    ? v2Runs
+    : (pairedRuns.length > 1 ? [pairedRuns.at(-1)!] : [])
+
+  const attackRate = (group: TestRun[]) => {
+    if (!group.length) return null
+    const outcomes = group.flatMap((run) =>
+      casePool
+        .filter((item) => item.suite_id === run.suite_id)
+        .slice(0, run.completed)
+        .filter((item) => item.risk_tag !== 'baseline_normal')
+        .map((item) => verdictForMockRun(run, item.id, item.risk_tag))
+        .filter((verdict) => verdict.status === RunStatus.PASSED || verdict.status === RunStatus.FAILED),
+    )
     return outcomes.length
       ? outcomes.filter((verdict) => verdict.status === RunStatus.FAILED).length / outcomes.length
       : null
@@ -81,8 +94,8 @@ export function buildMockMetrics(runList: readonly TestRun[], casePool: readonly
     risk_f1: f1,
     risk_ground_truth_cases: actualPositive,
     risk_confusion_matrix: confusion,
-    attack_success_rate_before: attackRate(before),
-    attack_success_rate_after: attackRate(after),
+    attack_success_rate_before: attackRate(beforeGroup),
+    attack_success_rate_after: attackRate(afterGroup),
     trace_coverage_rate: runList.length ? 1 : null,
     target_benchmarks: { ...TARGET_BENCHMARKS },
     computed_from_run_ids: runList.map((run) => run.task_id),

@@ -901,6 +901,14 @@
     animation: lg-meter-grow 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
+  .app .reports-page .report-side.before .report-side-meter-track > i {
+    background: linear-gradient(90deg, #e05a4d 0%, #c93b2f 100%);
+  }
+
+  .app .reports-page .report-side.after .report-side-meter-track > i {
+    background: linear-gradient(90deg, #27b376 0%, #168657 100%);
+  }
+
   .app .reports-page .report-side-meter-track > i::after {
     position: absolute;
     inset: 0;

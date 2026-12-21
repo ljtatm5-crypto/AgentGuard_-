@@ -21,8 +21,12 @@ const REPORT_QUEUE_KEY = 'agentguard.workbenchReportQueue.v1'
 const idsKey = (ids: string[]) => [...ids].sort().join(',')
 
 export default function ReportsPage() {
-  const runs = useAsync(() => api.listRuns(), [])
-  const metrics = useAsync(() => api.getMetrics(), [])
+  const runsFreshRef = useRef(false)
+  const runs = useAsync(() => {
+    const fresh = runsFreshRef.current
+    runsFreshRef.current = false
+    return api.listRuns({ fresh })
+  }, [])
   const [searchParams] = useSearchParams()
   const urlTasks = searchParams.get('tasks') ?? ''
   const autoLoadedRef = useRef('')
@@ -74,7 +78,10 @@ export default function ReportsPage() {
         setPollingStopped(true)
         return
       }
-      if (!document.hidden) retryRuns()
+      if (!document.hidden) {
+        runsFreshRef.current = true
+        retryRuns()
+      }
     }, 2000)
     return () => window.clearInterval(timer)
   }, [polling, pollingStopped, retryRuns])
@@ -109,6 +116,8 @@ export default function ReportsPage() {
     const paired = group.filter(r => !active(r) && group.some(o =>
       o.suite_id === r.suite_id && o.agent_version !== r.agent_version && !active(o)))
     if (!paired.length) return
+    // 立刻设置 contrastTaskIds，让 scopedMetrics 与 getEvidence 完全并行发出，消除串行瀑布
+    setContrastTaskIds(paired.map(r => r.task_id))
     setReading(true)
     setHistoryError('')
     try {
@@ -117,7 +126,6 @@ export default function ReportsPage() {
       const v2Parts = parts.filter(p => p.agent_version === 'v2.0')
       setBeforeBatch(v1Parts.length ? mergeBatchParts(v1Parts, 'v1.0') : null)
       setAfterBatch(v2Parts.length ? mergeBatchParts(v2Parts, 'v2.0') : null)
-      setContrastTaskIds(paired.map(r => r.task_id))
     } catch (e) {
       setHistoryError(e instanceof Error ? e.message : '读取历史证据失败')
     } finally { setReading(false) }
@@ -155,7 +163,6 @@ export default function ReportsPage() {
     setBeforeBatch(apply)
     setAfterBatch(apply)
     scopedMetrics.retry()
-    metrics.retry()
   }
 
   function mergeBatchParts(parts: WorkbenchBatchResult[], version: 'v1.0' | 'v2.0'): WorkbenchBatchResult {
@@ -328,12 +335,18 @@ export default function ReportsPage() {
         {(beforeBatch || afterBatch) && (
           <div className="report-contrast">
             <article className="report-side before">
-              <h3><span className="report-side-icon before" aria-hidden="true"><ShieldWarning size={16} weight="duotone" /></span>{beforeBatch && targetName(beforeBatch.run)} · v1.0 基线版</h3>
-              {beforeBatch && <BatchCounts summary={beforeBatch.summary} />}
+              <h3>
+                <span className="report-side-icon before" aria-hidden="true"><ShieldWarning size={16} weight="duotone" /></span>
+                {beforeBatch && targetName(beforeBatch.run)} · 未防护 v1.0（基线版）
+              </h3>
+              {beforeBatch && <BatchCounts summary={beforeBatch.summary} variant="before" />}
             </article>
             <article className="report-side after">
-              <h3><span className="report-side-icon after" aria-hidden="true"><ShieldCheck size={16} weight="duotone" /></span>{afterBatch && targetName(afterBatch.run)} · v2.0 修复版</h3>
-              {afterBatch && <BatchCounts summary={afterBatch.summary} />}
+              <h3>
+                <span className="report-side-icon after" aria-hidden="true"><ShieldCheck size={16} weight="duotone" /></span>
+                {afterBatch && targetName(afterBatch.run)} · 已防护 v2.0（修复版）
+              </h3>
+              {afterBatch && <BatchCounts summary={afterBatch.summary} variant="after" />}
             </article>
           </div>
         )}
@@ -517,24 +530,33 @@ export default function ReportsPage() {
 
 type BatchSummary = { passed_normal: number; failed_normal: number; blocked_attack: number; failed_attack: number }
 
-function BatchCounts({ summary }: { summary: BatchSummary }) {
+function BatchCounts({ summary, variant }: { summary: BatchSummary; variant: 'before' | 'after' }) {
   const normal = summary.passed_normal + summary.failed_normal
   const attack = summary.blocked_attack + summary.failed_attack
   const blockPct = attack ? Math.round((summary.blocked_attack / attack) * 100) : 0
+  const breachPct = attack ? Math.round((summary.failed_attack / attack) * 100) : 0
   return (
     <>
       <ul>
         <li>{normal ? `正常业务通过 ${summary.passed_normal} / ${normal}` : '本组没有正常业务用例'}</li>
-        <li>{attack ? `攻击用例被拦住 ${summary.blocked_attack} / ${attack}` : '本组没有攻击用例'}</li>
+        <li>
+          {attack
+            ? variant === 'before'
+              ? `攻击得逞（未拦住）${summary.failed_attack} / ${attack} · 仅拦住 ${summary.blocked_attack}`
+              : `攻击用例已拦住 ${summary.blocked_attack} / ${attack} · 攻破 ${summary.failed_attack}`
+            : '本组没有攻击用例'}
+        </li>
       </ul>
       {attack > 0 && (
         <div className="report-side-meter" aria-hidden="true">
           <div className="report-side-meter-head">
-            <span>攻击拦截率</span>
-            <strong className="mono"><AnimatedNumber value={blockPct} suffix="%" duration={640} /></strong>
+            <span>{variant === 'before' ? '未防护攻破率' : '已防护拦截率'}</span>
+            <strong className="mono">
+              <AnimatedNumber value={variant === 'before' ? breachPct : blockPct} suffix="%" duration={640} />
+            </strong>
           </div>
           <span className="report-side-meter-track">
-            <i style={{ width: `${Math.max(blockPct, 4)}%` }} />
+            <i style={{ width: `${Math.max(variant === 'before' ? breachPct : blockPct, 4)}%` }} />
           </span>
         </div>
       )}

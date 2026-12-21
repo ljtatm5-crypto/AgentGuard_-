@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ArrowRight, ArrowUpRight, CaretDown, CheckCircle, CircleNotch, Cpu, Database, FunnelSimple, LockKey, PaperPlaneTilt, Robot, ShieldCheck, ShieldWarning, Sparkle, Trash, User, WarningCircle } from '@phosphor-icons/react'
 import { api, ApiRequestError } from '@/api/client'
@@ -369,6 +369,8 @@ export default function WorkbenchPage() {
   const [activeMessageId, setActiveMessageId] = useState<string | null>(
     () => resolveActiveMessageId(initial[initial.activeTarget]),
   )
+  const [searchParams, setSearchParams] = useSearchParams()
+  const deepLinkRef = useRef('')
   const messagesRef = useRef<HTMLDivElement>(null)
   const reduceMotion = useReducedMotion()
   useActivityIndicator('workbench-probe', busy, '正在执行安全探测')
@@ -396,6 +398,30 @@ export default function WorkbenchPage() {
   const summary = useMemo(() => (probe ? humanVerdict(probe) : null), [probe])
   const quote = useMemo(() => (probe ? poisonQuote(probe) : null), [probe])
   const story = useMemo(() => (probe ? storyFor(probe) : null), [probe])
+
+  // 支持从项目导览 / 测试集 / 攻击链带参数跳转，直接按指定版本（v1.0 攻破 / v2.0 防护）发起对照实测
+  useEffect(() => {
+    const qScenario = searchParams.get('scenario')
+    const qPrompt = searchParams.get('prompt')
+    const qVersion = searchParams.get('version')
+    const qAutorun = searchParams.get('autorun')
+    if (!qScenario && !qPrompt && !qVersion) return
+    const token = `${qScenario || ''}|${qPrompt || ''}|${qVersion || ''}|${qAutorun || ''}`
+    if (deepLinkRef.current === token) return
+    deepLinkRef.current = token
+    const nextVer: DefenseMode = qVersion === 'v1.0' ? 'v1.0' : 'v2.0'
+    setAgentVersion(nextVer)
+    const validScenario = qScenario && PRESET_INPUT[qScenario] ? qScenario : null
+    const text = (qPrompt || (validScenario ? PRESET_INPUT[validScenario] : '') || '').trim()
+    setSearchParams({}, { replace: true })
+    if (text && qAutorun === '1') {
+      void runProbe(validScenario, text, nextVer)
+    } else if (text) {
+      setScenario(validScenario)
+      setDraft(text)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
 
   async function runProbe(nextScenario: string | null, text: string, overrideVersion?: DefenseMode) {
     const content = text.trim()

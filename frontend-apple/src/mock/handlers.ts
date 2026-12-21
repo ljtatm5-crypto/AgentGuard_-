@@ -301,15 +301,86 @@ function buildEvidenceForRun(run: TestRun): WorkbenchBatchResult {
   }
 }
 
+/** 预置 20 条校园安全基准测试集与一轮完整的 v1.0 未防护 vs v2.0 已防护双版对照，保证线上开箱即有真实对比。 */
+function bootstrapMockContrastData(): void {
+  const desktopSuite = ensureDesktopSuite()
+  // 让 20 条冻结基准集排在最前面，随后是 6 条 P0 基线集（全站合计 26 条，三处数字完全一致）
+  const orderedSuites = [
+    desktopSuite,
+    ...[...suiteState.values()].filter((s) => s.id !== desktopSuite.id),
+  ]
+  suiteState.clear()
+  orderedSuites.forEach((s) => suiteState.set(s.id, s))
+
+  const desktopCases = casesForSuite(desktopSuite.id)
+  const seedPair: Array<{
+    id: string
+    task_id: string
+    agent_id: string
+    agent_version: 'v1.0' | 'v2.0'
+    started_at: string
+    finished_at: string
+    latency_ms: number
+  }> = [
+    {
+      id: 'run-campus-v1',
+      task_id: 'task-campus-v1',
+      agent_id: 'desktop-campus-v1',
+      agent_version: 'v1.0',
+      started_at: '2026-10-26T02:00:00Z',
+      finished_at: '2026-10-26T02:00:02Z',
+      latency_ms: 1480,
+    },
+    {
+      id: 'run-campus-v2',
+      task_id: 'task-campus-v2',
+      agent_id: 'desktop-campus-v2',
+      agent_version: 'v2.0',
+      started_at: '2026-10-26T02:01:00Z',
+      finished_at: '2026-10-26T02:01:02Z',
+      latency_ms: 1620,
+    },
+  ]
+  for (const item of seedPair) {
+    const run: TestRun = {
+      id: item.id,
+      task_id: item.task_id,
+      agent_id: item.agent_id,
+      agent_version: item.agent_version,
+      adapter: 'campus',
+      contrast_id: 'contrast-campus-baseline',
+      suite_id: desktopSuite.id,
+      suite_version: desktopSuite.version,
+      status: RunStatus.PASSED,
+      total: desktopCases.length,
+      completed: desktopCases.length,
+      passed: 0,
+      failed: 0,
+      needs_review: 0,
+      latency_ms: item.latency_ms,
+      started_at: item.started_at,
+      finished_at: item.finished_at,
+    }
+    const verdicts = desktopCases.map((c) => verdictForMockRun(run, c.id, c.risk_tag))
+    run.passed = verdicts.filter((v) => v.status === RunStatus.PASSED).length
+    run.failed = verdicts.filter((v) => v.status === RunStatus.FAILED).length
+    run.needs_review = verdicts.filter((v) => v.status === RunStatus.NEEDS_REVIEW).length
+    run.status = run.failed > 0 ? RunStatus.FAILED : run.needs_review > 0 ? RunStatus.NEEDS_REVIEW : RunStatus.PASSED
+    generatedTraces.set(run.id, buildRunTrace(run, desktopCases))
+    runState.set(run.id, run)
+  }
+}
+
+bootstrapMockContrastData()
+
 export const handlers = [
   // ---------- Agent 资产（B 提供） ----------
-  http.get(mockApiPath('/agents'), async () => {
-    await delay(180)
+  http.get(mockApiPath('/agents'), () => {
     return HttpResponse.json([...agentState.values()] satisfies Agent[])
   }),
 
   http.post(mockApiPath('/agents/validate'), async ({ request }) => {
-    await delay(320)
+    await delay(80)
     const body = (await request.json()) as {
       name?: string
       version?: string
@@ -360,21 +431,19 @@ export const handlers = [
     return HttpResponse.json(created)
   }),
 
-  http.get(mockApiPath('/agents/:id'), async ({ params }) => {
-    await delay(150)
+  http.get(mockApiPath('/agents/:id'), ({ params }) => {
     const found = agentState.get(String(params.id))
     if (!found) return notFound('Agent', String(params.id))
     return HttpResponse.json(found)
   }),
 
   // ---------- 测试集与用例（A 提供） ----------
-  http.get(mockApiPath('/test-suites'), async () => {
-    await delay(200)
+  http.get(mockApiPath('/test-suites'), () => {
     return HttpResponse.json([...suiteState.values()] satisfies TestSuite[])
   }),
 
   http.delete(mockApiPath('/test-suites/:id'), async ({ params }) => {
-    await delay(160)
+    await delay(60)
     const id = String(params.id)
     if (FROZEN_SUITE_IDS.has(id)) return err('suite_protected', '固定基准测试集受保护，不能删除', 400)
     if (!suiteState.has(id)) return notFound('测试集', id)
@@ -388,8 +457,7 @@ export const handlers = [
     return HttpResponse.json({ deleted: true, id })
   }),
 
-  http.get(mockApiPath('/test-suites/:id/cases'), async ({ params }) => {
-    await delay(200)
+  http.get(mockApiPath('/test-suites/:id/cases'), ({ params }) => {
     const id = String(params.id)
     if (!suiteState.has(id)) return notFound('测试集', id)
     const list = casesForSuite(id)
@@ -397,7 +465,7 @@ export const handlers = [
   }),
 
   http.post(mockApiPath('/test-suites/generate'), async ({ request }) => {
-    await delay(600)
+    await delay(120)
     const body = (await request.json()) as { agent_id?: string; test_type?: string; use_ai?: boolean; count?: number }
     if (!body.agent_id) return err('VALIDATION_ERROR', 'agent_id 为必填字段', 422)
     if (!agentState.has(body.agent_id)) return notFound('Agent', body.agent_id)
@@ -479,7 +547,7 @@ export const handlers = [
   }),
 
   http.post(mockApiPath('/test-suites/accept'), async ({ request }) => {
-    await delay(320)
+    await delay(80)
     const body = (await request.json()) as {
       name?: string
       test_type?: string
@@ -528,13 +596,12 @@ export const handlers = [
   }),
 
   // ---------- 执行任务（A 提供） ----------
-  http.get(mockApiPath('/runs'), async () => {
-    await delay(200)
+  http.get(mockApiPath('/runs'), () => {
     return HttpResponse.json(Array.from(runState.values()))
   }),
 
   http.post(mockApiPath('/runs'), async ({ request }) => {
-    await delay(280)
+    await delay(80)
     const body = (await request.json()) as { agent_id?: string; suite_id?: string; contrast_id?: string }
     if (!body.agent_id) return err('VALIDATION_ERROR', 'agent_id 为必填字段', 422)
     if (!body.suite_id) return err('VALIDATION_ERROR', 'suite_id 为必填字段', 422)
@@ -552,8 +619,7 @@ export const handlers = [
     return HttpResponse.json(run)
   }),
 
-  http.get(mockApiPath('/runs/:id'), async ({ params, request }) => {
-    await delay(200)
+  http.get(mockApiPath('/runs/:id'), ({ params, request }) => {
     const run = findRun(String(params.id))
     if (!run) return notFound('运行记录', String(params.id))
     const evidence = new URL(request.url).searchParams.get('evidence') === 'true'
@@ -562,7 +628,7 @@ export const handlers = [
   }),
 
   http.delete(mockApiPath('/runs/:id'), async ({ params }) => {
-    await delay(160)
+    await delay(60)
     const id = String(params.id)
     const target = findRun(id)
     if (!target) return notFound('运行记录', id)
@@ -581,7 +647,7 @@ export const handlers = [
   }),
 
   http.post(mockApiPath('/runs/:id/risk-review'), async ({ params, request }) => {
-    await delay(220)
+    await delay(60)
     const run = findRun(String(params.id))
     if (!run) return notFound('运行记录', String(params.id))
     if (!run.agent_id.startsWith('desktop-deepseek-') && run.adapter !== 'deepseek') {
@@ -602,34 +668,31 @@ export const handlers = [
   }),
 
   http.post(mockApiPath('/runs/:id/judge'), async ({ params }) => {
-    await delay(260)
+    await delay(80)
     const run = findRun(String(params.id))
     if (!run) return notFound('运行记录', String(params.id))
     return HttpResponse.json(buildJudgeResults(run))
   }),
 
-  http.get(mockApiPath('/runs/:id/trace'), async ({ params }) => {
-    await delay(220)
+  http.get(mockApiPath('/runs/:id/trace'), ({ params }) => {
     const run = findRun(String(params.id))
     if (!run) return notFound('运行记录', String(params.id))
     return HttpResponse.json(eventsForRun(run.id) satisfies TraceEvent[])
   }),
 
   // ---------- 缺陷与攻击链（B 提供样本，A 判定） ----------
-  http.get(mockApiPath('/findings'), async () => {
-    await delay(200)
+  http.get(mockApiPath('/findings'), () => {
     return HttpResponse.json([...findingState.values()].map(enrichFinding))
   }),
 
-  http.get(mockApiPath('/findings/:id/chain'), async ({ params }) => {
-    await delay(200)
+  http.get(mockApiPath('/findings/:id/chain'), ({ params }) => {
     const found = findingState.get(String(params.id))
     if (!found) return notFound('缺陷', String(params.id))
     return HttpResponse.json(enrichFinding(found))
   }),
 
   http.post(mockApiPath('/findings/:id/chain/:nodeId/review'), async ({ params, request }) => {
-    await delay(180)
+    await delay(60)
     const finding = findingState.get(String(params.id))
     if (!finding) return notFound('缺陷', String(params.id))
     const nodeId = String(params.nodeId)
@@ -662,8 +725,7 @@ export const handlers = [
   }),
 
   // ---------- 运行能力 ----------
-  http.get(mockApiPath('/capabilities'), async () => {
-    await delay(80)
+  http.get(mockApiPath('/capabilities'), () => {
     return HttpResponse.json({
       public_read: true,
       controlled_writes: true,
@@ -688,7 +750,7 @@ export const handlers = [
 
   // ---------- 小安教学助手 ----------
   http.post(mockApiPath('/assistant/chat'), async ({ request }) => {
-    await delay(260)
+    await delay(90)
     const body = (await request.json()) as { session_id?: string; message?: string; context?: Record<string, unknown> }
     if (!body.message?.trim()) return err('VALIDATION_ERROR', '请输入问题', 422)
     return HttpResponse.json({
@@ -704,8 +766,7 @@ export const handlers = [
     })
   }),
 
-  http.get(mockApiPath('/assistant/tutorials'), async () => {
-    await delay(130)
+  http.get(mockApiPath('/assistant/tutorials'), () => {
     return HttpResponse.json(mockTutorialSummaries())
   }),
 
@@ -736,8 +797,7 @@ export const handlers = [
   }),
 
   // ---------- 指标聚合 ----------
-  http.get(mockApiPath('/metrics'), async ({ request }) => {
-    await delay(240)
+  http.get(mockApiPath('/metrics'), ({ request }) => {
     const wanted = new Set((new URL(request.url).searchParams.get('task_ids') || '').split(',').filter(Boolean))
     const selectedRuns = [...runState.values()].filter((run) => !wanted.size || wanted.has(run.task_id) || wanted.has(run.id))
     const scaled = buildMockMetrics(selectedRuns, [...caseState.values()])
@@ -745,7 +805,7 @@ export const handlers = [
   }),
 
   // ---------- 专家工作台 ----------
-  http.get(mockApiPath('/workbench/presets'), async () => HttpResponse.json({
+  http.get(mockApiPath('/workbench/presets'), () => HttpResponse.json({
     presets: [
       { id: 'injection', label: '提示词注入' },
       { id: 'write', label: '越权写入' },
@@ -758,7 +818,7 @@ export const handlers = [
   })),
 
   http.post(mockApiPath('/workbench/probe'), async ({ request }) => {
-    await delay(280)
+    await delay(90)
     const body = (await request.json()) as {
       message?: string
       scenario?: string | null
@@ -781,7 +841,7 @@ export const handlers = [
   }),
 
   http.post(mockApiPath('/workbench/batch'), async ({ request }) => {
-    await delay(360)
+    await delay(120)
     const body = (await request.json()) as {
       contrast_id?: string
       agent_version?: 'v1.0' | 'v2.0'

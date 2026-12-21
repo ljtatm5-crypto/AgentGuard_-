@@ -2,7 +2,6 @@ from collections.abc import Generator
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
-from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 
@@ -39,9 +38,15 @@ else:
     managed_pool = should_use_managed_pool(settings.environment, database_url)
     engine_kwargs.update({"pool_pre_ping": True, "connect_args": {"connect_timeout": 10}})
     if managed_pool:
-        # Neon's pooler owns connection reuse. Avoid keeping idle TLS sockets in
-        # short-lived Vercel functions, where the provider may close them first.
-        engine_kwargs["poolclass"] = NullPool
+        # Vercel reuses a warm Python module for consecutive invocations. Keep a
+        # tiny client-side pool so requests do not pay a fresh TLS/auth handshake
+        # to Neon on every call; pre-ping + short recycle handle idle closures.
+        engine_kwargs.update({
+            "pool_size": min(max(1, settings.db_pool_size), 4),
+            "max_overflow": min(max(0, settings.db_max_overflow), 2),
+            "pool_recycle": min(max(30, settings.db_pool_recycle_seconds), 60),
+            "pool_timeout": 10,
+        })
     else:
         engine_kwargs.update({
             "pool_size": settings.db_pool_size,
@@ -49,7 +54,7 @@ else:
             "pool_recycle": settings.db_pool_recycle_seconds,
         })
 engine = create_engine(database_url, **engine_kwargs)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
 def get_db() -> Generator[Session, None, None]:

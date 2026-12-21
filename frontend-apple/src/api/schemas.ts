@@ -94,6 +94,11 @@ const suiteSchema = z.object({
   type: z.string(),
   version: z.string(),
   case_ids: z.array(z.string()),
+  case_counts: z.object({
+    total: z.number(),
+    normal: z.number(),
+    attack: z.number(),
+  }).optional(),
 })
 
 const caseSchema = z.object({

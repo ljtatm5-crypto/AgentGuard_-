@@ -85,6 +85,7 @@ export interface TestSuite {
   type: string
   version: string
   case_ids: string[]
+  case_counts?: { total: number; normal: number; attack: number }
 }
 
 export interface TestCase {
