@@ -94,6 +94,30 @@ def test_seed_assets_are_complete_but_have_no_invented_results(desktop):
     assert metrics["target_benchmarks"]
 
 
+def test_populated_server_boot_uses_bounded_reads(desktop):
+    from app.services.xiaoan.knowledge_loader import ensure_assistant_schema, ensure_xiaoan_knowledge
+
+    _, db = desktop
+    initial = ensure_xiaoan_knowledge(db)
+    db.expunge_all()
+    statements = []
+
+    def record_query(_conn, _cursor, statement, _params, _context, _executemany):
+        statements.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        ensure_desktop_data(db)
+        ensure_assistant_schema(db)
+        summary = ensure_xiaoan_knowledge(db)
+        assert summary["chunks"] == initial["chunks"] > 0
+        assert summary["updated"] == 0
+        assert len(statements) <= 6
+    finally:
+        event.remove(engine, "before_cursor_execute", record_query)
+
+
 def test_report_batch_preserves_order_evidence_and_permissions(desktop):
     client, db = desktop
     ids = [execute(client, version)["task_id"] for version in ("v2.0", "v1.0")]

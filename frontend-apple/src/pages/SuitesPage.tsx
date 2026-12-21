@@ -120,10 +120,8 @@ export default function SuitesPage() {
   const suites = useAsync(() => api.listSuites(), [])
   const agents = useAsync(() => api.listAgents(), [])
   useEffect(() => {
-    if (suites.state.phase === 'ready' && !document.hidden) {
-      void api.listRuns().catch(() => undefined)
-    }
-  }, [suites.state.phase])
+    if (!document.hidden) void api.listRuns().catch(() => undefined)
+  }, [])
   const [detailFilter, setDetailFilter] = useState<'all' | '正常' | '攻击'>('all')
   const [generateOpen, setGenerateOpen] = useState(false)
   const [createTab, setCreateTab] = useState<'template' | 'manual'>('template')

@@ -5,7 +5,7 @@ from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, inspect, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -23,14 +23,14 @@ def ensure_assistant_schema(db: Session) -> None:
         AssistantRemediationPlan, AssistantSession,
     )
 
-    AssistantDocument.metadata.create_all(
-        bind=db.get_bind(),
-        tables=[
-            AssistantDocument.__table__, AssistantChunk.__table__, AssistantSession.__table__,
-            AssistantMessage.__table__, AssistantFeedback.__table__, AssistantRemediationPlan.__table__,
-        ],
-        checkfirst=True,
-    )
+    tables = [
+        AssistantDocument.__table__, AssistantChunk.__table__, AssistantSession.__table__,
+        AssistantMessage.__table__, AssistantFeedback.__table__, AssistantRemediationPlan.__table__,
+    ]
+    bind = db.get_bind()
+    existing = set(inspect(bind).get_table_names())
+    if any(table.name not in existing for table in tables):
+        AssistantDocument.metadata.create_all(bind=bind, tables=tables, checkfirst=True)
 
 
 def _curated_root() -> Path:
@@ -45,12 +45,17 @@ def ensure_xiaoan_knowledge(db: Session) -> dict:
     indexed = 0
     updated = 0
     chunk_count = 0
+    # Cold starts only need metadata and counts, never the stored embeddings.
+    documents = {row.document_id: row for row in db.scalars(select(AssistantDocument))}
+    counts = dict(db.execute(
+        select(AssistantChunk.document_id, func.count()).group_by(AssistantChunk.document_id)
+    ).all())
     for document in KNOWLEDGE_DOCUMENTS:
         source_path = str(document.get("source_path", ""))
         if document.get("access_level") != "public" or not source_path.startswith("docs/xiaoan/"):
             continue
         content_hash = sha256(str(document["content"]).encode("utf-8")).hexdigest()
-        row = db.scalar(select(AssistantDocument).where(AssistantDocument.document_id == document["document_id"]))
+        row = documents.get(document["document_id"])
         if row is None:
             row = AssistantDocument(
                 document_id=document["document_id"], title=document["title"],
@@ -72,7 +77,7 @@ def ensure_xiaoan_knowledge(db: Session) -> dict:
             updated += 1
         else:
             indexed += 1
-            chunk_count += len(db.scalars(select(AssistantChunk).where(AssistantChunk.document_id == document["document_id"])).all())
+            chunk_count += counts.get(row.document_id, 0)
             continue
         db.flush()
         db.execute(delete(AssistantChunk).where(AssistantChunk.document_id == document["document_id"]))
@@ -100,7 +105,7 @@ def ensure_xiaoan_knowledge(db: Session) -> dict:
             for passage in passages
         )
         content_hash = sha256(metadata_signature.encode("utf-8")).hexdigest()
-        row = db.scalar(select(AssistantDocument).where(AssistantDocument.document_id == document_id))
+        row = documents.get(document_id)
         if row is None:
             row = AssistantDocument(
                 document_id=document_id, title=passages[0].title, source_path=source_path,
@@ -121,7 +126,7 @@ def ensure_xiaoan_knowledge(db: Session) -> dict:
             updated += 1
         else:
             indexed += 1
-            chunk_count += len(db.scalars(select(AssistantChunk).where(AssistantChunk.document_id == document_id)).all())
+            chunk_count += counts.get(document_id, 0)
             continue
         db.flush()
         db.execute(delete(AssistantChunk).where(AssistantChunk.document_id == document_id))
@@ -136,8 +141,8 @@ def ensure_xiaoan_knowledge(db: Session) -> dict:
             ))
             chunk_count += 1
     retired = 0
-    for row in db.scalars(select(AssistantDocument).where(AssistantDocument.document_id.like("curated-%"))).all():
-        if row.document_id in processed_curated_ids:
+    for row in documents.values():
+        if not row.document_id.startswith("curated-") or row.document_id in processed_curated_ids:
             continue
         db.execute(delete(AssistantChunk).where(AssistantChunk.document_id == row.document_id))
         row.status = "revoked"
