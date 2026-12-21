@@ -658,7 +658,7 @@
 .wb-line.mark-poison, .wb-line.mark-instr { background: rgba(180, 35, 24, .09); color: #7a1d14; }
 .wb-line.focus { font-weight: 600; }
 
-@media (max-width: 1080px) {
+@media (max-width: 1023px) {
   .app-workbench .main {
     height: auto;
     min-height: 100dvh;

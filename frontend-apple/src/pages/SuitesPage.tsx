@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { motion, useReducedMotion } from 'motion/react'
 import { ArrowRight, CaretLeft, CaretRight, CheckCircle, CircleNotch, Eye, LockSimple, MagnifyingGlass, Plus, Scales, ShieldWarning, Sparkle, SquaresFour, Trash, X } from '@phosphor-icons/react'
@@ -143,12 +143,26 @@ export default function SuitesPage() {
   const [suiteFilter, setSuiteFilter] = useState('all')
   const [suiteQuery, setSuiteQuery] = useState('')
   const reduceMotion = useReducedMotion()
+  const generatorRef = useRef<HTMLElement>(null)
+  const shouldScrollToGenerator = useRef(false)
 
   useEffect(() => {
     if (!generationNote) return
     const timer = window.setTimeout(() => setGenerationNote(null), 4000)
     return () => window.clearTimeout(timer)
   }, [generationNote])
+
+  useEffect(() => {
+    if (!generateOpen || !shouldScrollToGenerator.current) return
+    shouldScrollToGenerator.current = false
+    const frame = window.requestAnimationFrame(() => {
+      generatorRef.current?.scrollIntoView({
+        behavior: reduceMotion ? 'auto' : 'smooth',
+        block: 'start',
+      })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [generateOpen, reduceMotion])
 
   const defaultAgentId = agents.state.phase === 'ready' ? (agents.state.data[0]?.id || '') : ''
   const activeSuites: TestSuite[] = useMemo(() => {
@@ -503,7 +517,11 @@ export default function SuitesPage() {
               <button
                 className="btn"
                 type="button"
-                onClick={() => { setGenerateOpen((value) => !value); setGenerationError(null) }}
+                onClick={() => {
+                  shouldScrollToGenerator.current = !generateOpen
+                  setGenerateOpen((value) => !value)
+                  setGenerationError(null)
+                }}
                 aria-expanded={generateOpen}
                 data-testid="generate-suite-btn"
               >
@@ -754,7 +772,7 @@ export default function SuitesPage() {
       </AsyncBoundary>
 
       {generateOpen && (
-        <section className="panel suite-generator" id="suite-generator" aria-labelledby="suite-generator-title">
+        <section ref={generatorRef} className="panel suite-generator" id="suite-generator" aria-labelledby="suite-generator-title" style={{ scrollMarginTop: 96 }}>
           <div className="case-board-head" style={{ marginBottom: 14 }}>
             <div className="generator-head" style={{ margin: 0 }}>
               <span className="generator-icon"><Sparkle size={22} weight="duotone" /></span>
