@@ -307,19 +307,16 @@ export default function AppLayout() {
                   <span className="team-avatar" title="三人协作团队">AG</span>
                 </div>
               </header>
-              <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                   className="route-view"
                   id="page-content"
                   key={location.pathname.startsWith('/runs') ? '/runs' : location.pathname}
                   initial={{ opacity: 0, y: reduce ? 0 : 10 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: reduce ? 0 : -6 }}
                   transition={reduce ? { duration: 0 } : { duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
                 >
                   {outlet}
                 </motion.div>
-              </AnimatePresence>
             </main>
             {assistantReady && <Suspense fallback={null}><XiaoAnPanel hideLauncher={isWorkbench} /></Suspense>}
           </div>

@@ -94,10 +94,24 @@ def test_seed_assets_are_complete_but_have_no_invented_results(desktop):
     assert metrics["target_benchmarks"]
 
 
+def test_report_batch_preserves_order_evidence_and_permissions(desktop):
+    client, db = desktop
+    ids = [execute(client, version)["task_id"] for version in ("v2.0", "v1.0")]
+    path = "/api/v2/runs/batch?task_ids=" + ",".join(ids)
+    for evidence in ("true", "false"):
+        expected = [client.get(f"/api/v2/runs/{task}?evidence={evidence}").json() for task in ids]
+        assert client.get(f"{path}&evidence={evidence}").json() == expected
+    assert client.get(path + ",unknown").status_code == 404
+    assert client.get(path + "," + ids[0]).status_code == 422
+    assert client.get("/api/v2/runs/batch?task_ids=" + ",".join(map(str, range(17)))).status_code == 422
+    with TestClient(build_desktop_app(db, allow_anonymous=False, token="operator-secret")) as locked:
+        assert locked.get(path + "&evidence=true").status_code == 401
+        assert locked.get(path).status_code == 401
+
+
 def test_dashboard_reads_keep_database_round_trips_bounded(desktop):
     client, db = desktop
-    execute(client, "v1.0")
-    execute(client, "v2.0")
+    ids = ",".join(execute(client, version)["task_id"] for version in ("v1.0", "v2.0"))
     engine = db.get_bind()
     statements = []
 
@@ -130,6 +144,8 @@ def test_dashboard_reads_keep_database_round_trips_bounded(desktop):
                 (f"runs/{run_id}", 3),
                 (f"runs/{run_id}/trace", 2),
                 (f"runs/{run_id}?evidence=true", 3),
+                (f"runs/batch?task_ids={ids}&evidence=true", 2),
+                (f"runs/batch?task_ids={ids}", 2),
                 (f"findings/{finding_id}/chain", 2),
             ):
                 db.expunge_all()

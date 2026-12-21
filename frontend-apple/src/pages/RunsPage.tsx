@@ -76,6 +76,14 @@ export default function RunsPage() {
   const { retry: retryRuns } = runs
   const history = runs.state.phase === 'ready' ? runs.state.data : []
   const polling = batching || history.some((r) => r.status === 'pending' || r.status === 'running')
+  useEffect(() => {
+    if (opened || polling || runs.state.phase !== 'ready' || document.hidden) return
+    const latest = buildRounds(runs.state.data).find(round => round.paired && !round.active)
+    if (!latest) return
+    const ids = latest.runs.map(run => run.task_id)
+    void api.getEvidenceBatch(ids).catch(() => undefined)
+    void api.getMetrics(ids).catch(() => undefined)
+  }, [opened, polling, runs.state])
   const activeRuns = history.filter((r) => r.status === 'pending' || r.status === 'running')
   const activeRunTotal = activeRuns.reduce((sum, r) => sum + (r.total || 0), 0)
   const activeRunDone = activeRuns.reduce((sum, r) => sum + (r.completed || 0), 0)
