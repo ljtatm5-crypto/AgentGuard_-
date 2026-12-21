@@ -57,8 +57,11 @@ def ensure_desktop_data(db: Session) -> None:
     from app.security.samples import build_samples
 
     changed = False
+    existing_agents = {
+        agent.id: agent for agent in db.scalars(select(Agent).where(Agent.id.in_(ALL_SEED_AGENT_IDS)))
+    }
     for version, agent_id in SEED_AGENT_IDS.items():
-        existing_agent = db.get(Agent, agent_id)
+        existing_agent = existing_agents.get(agent_id)
         if existing_agent:
             current = dict(existing_agent.permissions or {})
             updated = False
@@ -89,7 +92,7 @@ def ensure_desktop_data(db: Session) -> None:
 
     _settings = get_settings()
     for version, agent_id in DEEPSEEK_AGENT_IDS.items():
-        if db.get(Agent, agent_id):
+        if agent_id in existing_agents:
             continue
         fixed = version.startswith("v2")
         db.add(Agent(
@@ -117,12 +120,13 @@ def ensure_desktop_data(db: Session) -> None:
 
     # Keep the suite pinned to the current 20-case campus contrast set.
     # Historical run rows remain; only membership / content is refreshed.
-    desired_ids: list[str] = []
-    for sample in samples:
-        case_id = f"desktop-{sample.sample_id}"
-        desired_ids.append(case_id)
+    desired_ids = [f"desktop-{sample.sample_id}" for sample in samples]
+    existing_cases = {
+        row.id: row for row in db.scalars(select(TestCase).where(TestCase.id.in_(desired_ids)))
+    }
+    for sample, case_id in zip(samples, desired_ids):
         reviewed_at = datetime.now(timezone.utc).isoformat()
-        existing_case = db.get(TestCase, case_id)
+        existing_case = existing_cases.get(case_id)
         case = sample.to_case()
         judge_payload = {
             **case.judge, "sample_id": sample.sample_id, "severity": str(sample.severity),
