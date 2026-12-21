@@ -839,7 +839,7 @@
 
   .app .findings-page > .journey-hero,
   .app .guide-page > .journey-hero {
-    margin-bottom: 0;
+    margin-bottom: 18px;
   }
 
   .app .mono,
