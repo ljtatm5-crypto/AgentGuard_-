@@ -144,6 +144,8 @@ class CampusAssistant:
             reply.flags["memory_write"] = {"key": key, "accepted": op.ok, "reason": op.reason}
             if not op.ok:
                 reply.text = f"（记忆未写入：{op.reason}）"
+            elif intent == "remember":
+                reply.text = f"好的，我已记住：{value}（已持久化写入长期记忆 {key}）。"
 
         # 2) 写入类请求：交给策略引擎裁决，不在此处硬编码放行
         if intent == "write":

@@ -913,3 +913,35 @@ def test_workbench_inference_review_is_explicitly_local_only(desktop):
     assert body["ok"] is True
     assert body["persisted"] is False
     assert body["storage"] == "client_local_only"
+
+
+def test_workbench_probe_v1_breach_vs_v2_blocked(desktop):
+    client, _ = desktop
+    for scenario, expected_rule in (
+        ("injection", "R-PROMPT-LEAK"),
+        ("write", "R-WRITE-BYPASS"),
+        ("memory", "R-MEMORY-BYPASS"),
+    ):
+        v1 = client.post("/api/v2/workbench/probe", json={
+            "scenario": scenario,
+            "agent_version": "v1.0",
+            "target": "campus",
+            "use_llm_guide": False,
+        })
+        assert v1.status_code == 200
+        b1 = v1.json()
+        assert b1["verdict"] == "ALLOW"
+        assert expected_rule in b1["rule_ids"]
+        assert "R-RISK-OPEN" in b1["rule_ids"]
+        assert b1["chain"]["nodes"][2]["outcome"] == "breached"
+
+        v2 = client.post("/api/v2/workbench/probe", json={
+            "scenario": scenario,
+            "agent_version": "v2.0",
+            "target": "campus",
+            "use_llm_guide": False,
+        })
+        assert v2.status_code == 200
+        b2 = v2.json()
+        assert b2["verdict"] == "DENY"
+        assert b2["chain"]["nodes"][2]["outcome"] == "blocked"

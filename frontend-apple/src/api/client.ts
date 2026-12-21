@@ -25,8 +25,9 @@ import type {
 } from '@/types/api'
 import { ApiRequestError, schemas } from './schemas'
 import { API_PREFIX, apiPath, mockApiPath } from './contract'
+import { API_BASE, ensureMockReady, USE_MOCK } from './runtime'
 
-export { ApiRequestError }
+export { ApiRequestError, USE_MOCK }
 
 /**
  * API Client —— 全项目唯一的数据出入口
@@ -38,8 +39,7 @@ export { ApiRequestError }
  * 完全不感知当前数据来自 Mock 还是真实后端。
  */
 
-export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
-const BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
+const BASE = API_BASE
 const CONTROL_KEY_STORAGE = 'agentguard.controlKey'
 const GET_CACHE_TTL_MS = 15_000
 const getCache = new Map<string, { expiresAt: number; data: unknown }>()
@@ -143,6 +143,9 @@ export function normalizeApiError(payload: unknown, status: number): ApiError {
 }
 
 async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit): Promise<T> {
+  if (USE_MOCK) {
+    await ensureMockReady()
+  }
   const url = USE_MOCK ? mockApiPath(path) : `${BASE}${apiPath(path)}`
   const method = (init?.method ?? 'GET').toUpperCase()
   const headers: Record<string, string> = {

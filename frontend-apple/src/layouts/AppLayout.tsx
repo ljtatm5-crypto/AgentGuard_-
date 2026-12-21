@@ -4,6 +4,16 @@ import { AnimatePresence, motion, MotionConfig, useReducedMotion } from 'motion/
 import { Lightning, Stack, PlayCircle, ChartPieSlice, Graph, MagnifyingGlass, CaretRight, Command, X, TerminalWindow, Key } from '@phosphor-icons/react'
 import { api, getControlKey, setControlKey, USE_MOCK } from '@/api/client'
 import { AppActivitySetterContext, AppActivityStateContext, type AppActivityState } from '@/contexts/AppActivity'
+import '@/aurora.css'
+import '@/workspaces.css'
+import '@/trace-controls.css'
+import '@/xiaoan.css'
+import '@/workbench.css'
+import '@/journey.css'
+import '@/desktop-premium.css'
+import '@/liquid-glass.css'
+import '@/liquid-glass-pages.css'
+import '@/soft-bento.css'
 const XiaoAnPanel = lazy(() => import('@/components/xiaoan/XiaoAnPanel'))
 
 const PAGE_PREFETCH: Record<string, () => Promise<unknown>> = {
