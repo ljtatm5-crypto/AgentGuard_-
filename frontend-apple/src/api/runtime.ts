@@ -42,14 +42,14 @@ export function prefetchMockWorker(): void {
 
 /**
  * 在真实后端模式（如 Vercel Serverless + Neon）下，
- * 停留首页时静默唤醒 /healthz，缓解进入工作台后的首次冷启动延迟。
+ * 同源站点只转发 /api，使用轻量能力接口唤醒真实后端。
  */
 export function warmUpBackend(): void {
-  if (USE_MOCK || backendWarmed || typeof window === 'undefined' || !API_BASE) return
+  if (USE_MOCK || backendWarmed || typeof window === 'undefined') return
   backendWarmed = true
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), 12_000)
-  void fetch(`${API_BASE}/healthz`, {
+  void fetch(`${API_BASE}/api/v2/capabilities`, {
     method: 'GET',
     mode: 'cors',
     cache: 'no-store',
