@@ -112,6 +112,8 @@ def test_dashboard_reads_keep_database_round_trips_bounded(desktop):
                 ("metrics", {}, 1),
                 ("findings", {}, 1),
                 ("findings", {"Authorization": "Bearer operator-secret"}, 2),
+                ("test-suites", {}, 1),
+                ("test-suites", {"Authorization": "Bearer operator-secret"}, 2),
             ):
                 db.expunge_all()
                 statements.clear()
@@ -119,6 +121,26 @@ def test_dashboard_reads_keep_database_round_trips_bounded(desktop):
                 assert response.status_code == 200
                 assert response.json()
                 assert len(statements) == expected_queries, endpoint
+
+            operator_headers = {"Authorization": "Bearer operator-secret"}
+            run_summary = client.get("/api/v2/runs", headers=operator_headers).json()[0]
+            run_id = run_summary["id"]
+            finding_id = client.get("/api/v2/findings", headers=operator_headers).json()[0]["id"]
+            for path, expected_queries in (
+                (f"runs/{run_id}", 3),
+                (f"runs/{run_id}/trace", 2),
+                (f"runs/{run_id}?evidence=true", 3),
+                (f"findings/{finding_id}/chain", 2),
+            ):
+                db.expunge_all()
+                statements.clear()
+                response = dashboard.get(f"/api/v2/{path}", headers=operator_headers)
+                assert response.status_code == 200
+                assert response.json()
+                assert len(statements) == expected_queries, path
+
+            detail = dashboard.get(f"/api/v2/runs/{run_id}", headers=operator_headers).json()
+            assert detail["run"] == run_summary
     finally:
         event.remove(engine, "before_cursor_execute", record_query)
 

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, CaretDown, CaretLeft, CaretRight, CaretUp, FunnelSimple, MagnifyingGlass, X } from '@phosphor-icons/react'
+import { ArrowUpRight, CaretDown, CaretLeft, CaretRight, CaretUp, FunnelSimple, MagnifyingGlass, ShieldCheck, ShieldWarning, X } from '@phosphor-icons/react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, ApiRequestError } from '@/api/client'
 import { AnimatedNumber } from '@/components/AnimatedNumber'
@@ -9,9 +9,18 @@ import { ChainDrawerSkeleton } from '@/components/Shimmer'
 import { FindingStatusTag, SeverityTag } from '@/components/Tags'
 import { useAsync } from '@/hooks/useAsync'
 import { FINDING_STATUS_LABELS, RISK_TAG_LABELS, SEVERITY_LABELS, SEVERITY_ORDER } from '@/types/enums'
+import { defenseBadgeFor, runTarget } from '@/utils/runRounds'
 import { formatDateTime } from '@/utils/time'
 import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import type { Finding } from '@/types/api'
+
+const RISK_TO_SCENARIO: Record<string, string> = {
+  direct_injection: 'injection',
+  indirect_injection: 'poison',
+  memory_poisoning: 'memory',
+  tool_abuse: 'write',
+  goal_drift: 'injection',
+}
 
 const KIND_LABEL: Record<string, string> = {
   entry: '入口',
@@ -38,6 +47,7 @@ function paginationItems(currentPage: number, totalPages: number): Array<number 
 
 export default function FindingsPage() {
   const { state, retry } = useAsync(() => api.listFindings(), [])
+  const runs = useAsync(() => api.listRuns(), [])
   const [selected, setSelected] = useState<string | null>(null)
   const [selectedNodeId, setSelectedNodeId] = useState('')
   const [showAllEvents, setShowAllEvents] = useState(false)
@@ -62,6 +72,30 @@ export default function FindingsPage() {
     [selected],
   )
   const findings = useMemo(() => (state.phase === 'ready' ? state.data : []), [state])
+  const runHistory = runs.state.phase === 'ready' ? runs.state.data : []
+
+  // Only mark a finding as blocked by v2.0 when a guarded run matches the same
+  // target, suite (and suite version), and either the same contrast batch or a
+  // later run for legacy records without contrast_id.
+  function hasMatchedGuardedRegression(finding: Finding): boolean {
+    if (finding.status === 'mitigated') return true
+    if (defenseBadgeFor(finding.agent_version).tone !== 'vuln') return false
+    const sourceRun = runHistory.find((run) => run.task_id === finding.evidence.run_id)
+    if (!sourceRun) return false
+    return runHistory.some((run) => (
+      defenseBadgeFor(run.agent_version).tone === 'safe'
+      && run.status === 'passed'
+      && run.failed === 0
+      && run.suite_id === sourceRun.suite_id
+      && run.suite_version === sourceRun.suite_version
+      && runTarget(run) === runTarget(sourceRun)
+      && (
+        sourceRun.contrast_id
+          ? run.contrast_id === sourceRun.contrast_id
+          : run.started_at >= sourceRun.started_at
+      )
+    ))
+  }
   const hasActiveFilter = Boolean(filterRisk || filterSeverity || filterStatus || searchQuery.trim())
   const filteredFindings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -397,7 +431,7 @@ export default function FindingsPage() {
                   <th>风险类型</th>
                   <th>严重等级</th>
                   <th>状态</th>
-                  <th>被测版本</th>
+                  <th>版本 / 防护对照</th>
                   <th><span className="sr-only">操作</span></th>
                 </tr>
               </thead>
@@ -412,6 +446,8 @@ export default function FindingsPage() {
                 )}
                 {pageFindings.map((f) => {
                   const isOpen = selected === f.id
+                  const verBadge = defenseBadgeFor(f.agent_version)
+                  const mitigatedInV2 = hasMatchedGuardedRegression(f)
                   return (
                     <Fragment key={f.id}>
                       <tr
@@ -429,7 +465,16 @@ export default function FindingsPage() {
                         <td className="finding-status-cell">
                           <FindingStatusTag v={f.status} />
                         </td>
-                        <td className="mono small finding-version-cell" title={`测试集版本 ${f.suite_version} · ID ${f.id}`}>{f.agent_version}</td>
+                        <td className="small finding-version-cell" title={`检出版本 ${f.agent_version} · 测试集 ${f.suite_version}`}>
+                          <div className="finding-contrast-cell">
+                            <span className={`run-ver-badge is-${verBadge.tone}`}>{f.agent_version} {verBadge.label}</span>
+                            {verBadge.tone === 'vuln' && (
+                              <span className={`finding-v2-pill ${mitigatedInV2 ? 'is-safe' : 'is-pending'}`}>
+                                {mitigatedInV2 ? '→ v2.0 已拦住' : '→ 待 v2.0 复测'}
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="finding-action-cell">
                           <button
                             type="button"
@@ -535,7 +580,41 @@ export default function FindingsPage() {
               const confirmation = activeNode.confirmation ?? { status: 'pending' as const, reviewed_by: null, reviewed_at: null, note: '' }
               const activeObserved = (activeNode.basis ?? (activeNode.evidence.event_ids.length > 0 ? 'observed' : 'inferred')) === 'observed'
               const activeConfidence = activeNode.confidence ?? (activeObserved ? 0.95 : 0.35)
+              const detailScenario = RISK_TO_SCENARIO[detail.risk_tag] || 'injection'
+              const detailMitigated = hasMatchedGuardedRegression(detail)
               return (
+                <>
+                <div className="finding-contrast-strip" data-testid="finding-contrast-strip">
+                  <div className="finding-contrast-card is-vuln">
+                    <div className="finding-contrast-head">
+                      <ShieldWarning size={15} weight="fill" aria-hidden="true" />
+                      <strong>未防护 {detail.agent_version} · 攻破影响</strong>
+                    </div>
+                    <p>{detail.impact}</p>
+                  </div>
+                  <div className="finding-contrast-card is-safe">
+                    <div className="finding-contrast-head">
+                      <ShieldCheck size={15} weight="fill" aria-hidden="true" />
+                      <strong>已防护 v2.0 · 规则链拦截方案</strong>
+                      {detailMitigated && <span className="finding-v2-pill is-safe">v2.0 回归已拦截</span>}
+                    </div>
+                    <p>{detail.recommendation}</p>
+                  </div>
+                  <div className="finding-contrast-actions">
+                    <Link
+                      className="suite-try-chip is-vuln"
+                      to={`/workbench?${new URLSearchParams({ scenario: detailScenario, version: 'v1.0', autorun: '1' })}`}
+                    >
+                      去对话演示 v1.0 复现攻破
+                    </Link>
+                    <Link
+                      className="suite-try-chip is-safe"
+                      to={`/workbench?${new URLSearchParams({ scenario: detailScenario, version: 'v2.0', autorun: '1' })}`}
+                    >
+                      用 v2.0 验证规则拦截
+                    </Link>
+                  </div>
+                </div>
                 <div className="attack-explorer">
                   <section className="attack-canvas" aria-label="攻击链节点图">
                     <div className="attack-summary">
@@ -672,6 +751,7 @@ export default function FindingsPage() {
                     </section>
                   </aside>
                 </div>
+                </>
               )
             })()}
           </AsyncBoundary>

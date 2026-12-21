@@ -29,6 +29,7 @@ function paginationItems(currentPage: number, totalPages: number): Array<number 
 
 const SUITE_TYPE_LABEL: Record<string, string> = {
   security: '安全回归',
+  security_p0: '安全基线',
   injection: '提示词注入',
   memory: '记忆污染',
   rag: '知识库 RAG',
@@ -46,7 +47,7 @@ type SuiteFilterGroup = {
 
 const SUITE_FILTER_GROUPS: SuiteFilterGroup[] = [
   { id: 'all', label: '全部', types: null },
-  { id: 'security', label: '安全回归', types: ['security'] },
+  { id: 'security', label: '安全回归', types: ['security', 'security_p0'] },
   { id: 'attack', label: '攻击专项', types: ['injection', 'rag', 'tool', 'memory', 'exception', 'mixed'] },
   { id: 'custom', label: '自定义', types: ['custom'] },
 ]
@@ -133,12 +134,11 @@ export default function SuitesPage() {
   const [generationNote, setGenerationNote] = useState<string | null>(null)
   const [suiteCases, setSuiteCases] = useState<Record<string, TestCase[]>>({})
   const [suiteCaseErrors, setSuiteCaseErrors] = useState<Record<string, string>>({})
-  const [casesReloadToken, setCasesReloadToken] = useState(0)
+  const [loadingSuiteIds, setLoadingSuiteIds] = useState<Record<string, boolean>>({})
   const [expandedSuiteId, setExpandedSuiteId] = useState<string | null>(null)
   const [suitesPage, setSuitesPage] = useState(1)
   const [suiteFilter, setSuiteFilter] = useState('all')
   const [suiteQuery, setSuiteQuery] = useState('')
-  const [casesLoadedKey, setCasesLoadedKey] = useState<string | null>(null)
   const reduceMotion = useReducedMotion()
 
   useEffect(() => {
@@ -153,33 +153,32 @@ export default function SuitesPage() {
     return suites.state.data.filter((s) => !(s.type === 'mixed' && s.name.includes('P0')))
   }, [suites.state])
 
-  const suiteIdsKey = useMemo(() => activeSuites.map((s) => s.id).join(','), [activeSuites])
-
-  useEffect(() => {
-    if (suites.state.phase !== 'ready') return
-    if (!suiteIdsKey) {
-      setCasesLoadedKey('')
-      return
-    }
-    let cancelled = false
-    const ids = suiteIdsKey.split(',')
-    Promise.allSettled(ids.map((id) => api.listCases(id))).then((results) => {
-      if (cancelled) return
-      const next: Record<string, TestCase[]> = {}
-      const errors: Record<string, string> = {}
-      results.forEach((result, index) => {
-        if (result.status === 'fulfilled') next[ids[index]] = result.value
-        else {
-          const reason = result.reason
-          errors[ids[index]] = reason instanceof ApiRequestError ? reason.message : '用例加载失败，请稍后重试'
-        }
-      })
-      setSuiteCases(next)
-      setSuiteCaseErrors(errors)
-      setCasesLoadedKey(suiteIdsKey)
+  async function loadCasesForSuite(suiteId: string, force = false) {
+    if (!force && (suiteCases[suiteId] || loadingSuiteIds[suiteId])) return
+    setLoadingSuiteIds((prev) => ({ ...prev, [suiteId]: true }))
+    setSuiteCaseErrors((prev) => {
+      if (!prev[suiteId]) return prev
+      const next = { ...prev }
+      delete next[suiteId]
+      return next
     })
-    return () => { cancelled = true }
-  }, [suites.state.phase, suiteIdsKey, casesReloadToken])
+    try {
+      const list = await api.listCases(suiteId)
+      setSuiteCases((prev) => ({ ...prev, [suiteId]: list }))
+    } catch (reason) {
+      setSuiteCaseErrors((prev) => ({
+        ...prev,
+        [suiteId]: reason instanceof ApiRequestError ? reason.message : '用例加载失败，请稍后重试',
+      }))
+    } finally {
+      setLoadingSuiteIds((prev) => ({ ...prev, [suiteId]: false }))
+    }
+  }
+
+  const hasFrozenSuite = useMemo(
+    () => activeSuites.some((s) => s.id === FROZEN_SUITE_ID),
+    [activeSuites],
+  )
 
   const extraSuites = useMemo(
     () => activeSuites.filter((s) => s.id !== FROZEN_SUITE_ID),
@@ -191,19 +190,30 @@ export default function SuitesPage() {
     [extraSuites],
   )
 
+  const frozenNormalCount = useMemo(
+    () => CAMPUS_CASES.filter((item) => item.group === '正常').length,
+    [],
+  )
+
   const extraNormalCount = useMemo(
     () => extraSuites.reduce((sum, s) => {
       const cases = suiteCases[s.id]
-      return sum + (cases ? cases.filter((c) => isNormalRisk(c.risk_tag)).length : 0)
+      if (cases) return sum + cases.filter((c) => isNormalRisk(c.risk_tag)).length
+      if (s.case_counts) return sum + s.case_counts.normal
+      // Suites returned by the current API carry exact case_counts computed in
+      // the list query; the heuristic remains only as a compatibility fallback.
+      if (s.type === 'security_p0') return sum + 1
+      return sum
     }, 0),
     [extraSuites, suiteCases],
   )
 
-  const totalCount = CAMPUS_CASES.length + extraCasesCount
-  const normals = CAMPUS_CASES.filter((item) => item.group === '正常').length + extraNormalCount
-  const attacks = totalCount - normals
-  const suitesReady = suites.state.phase === 'ready'
-  const kpisLoading = suites.state.phase === 'loading' || (suitesReady && activeSuites.length > 0 && casesLoadedKey !== suiteIdsKey)
+  const totalCount = hasFrozenSuite
+    ? activeSuites.reduce((sum, s) => sum + (s.case_counts?.total ?? s.case_ids?.length ?? 0), 0)
+    : CAMPUS_CASES.length + extraCasesCount
+  const normals = Math.min(totalCount, frozenNormalCount + extraNormalCount)
+  const attacks = Math.max(0, totalCount - normals)
+  const kpisLoading = suites.state.phase === 'loading'
   const suiteFilterOptions = useMemo(
     () => SUITE_FILTER_GROUPS
       .map((group) => ({ ...group, count: activeSuites.filter((suite) => !group.types || group.types.includes(suite.type)).length }))
@@ -231,7 +241,11 @@ export default function SuitesPage() {
 
   function expandSuite(suiteId: string) {
     setDetailFilter('all')
-    setExpandedSuiteId((current) => (current === suiteId ? null : suiteId))
+    setExpandedSuiteId((current) => {
+      const next = current === suiteId ? null : suiteId
+      if (next) void loadCasesForSuite(next)
+      return next
+    })
   }
 
   async function generateSuite() {
@@ -608,7 +622,7 @@ export default function SuitesPage() {
                                 suiteCaseErrors[suite.id] ? (
                                   <p className="form-error" role="alert">
                                     {suiteCaseErrors[suite.id]}
-                                    <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={() => setCasesReloadToken((n) => n + 1)}>重试</button>
+                                    <button type="button" className="btn" style={{ marginLeft: 10 }} onClick={() => void loadCasesForSuite(suite.id, true)}>重试</button>
                                   </p>
                                 ) : (
                                   <div className="suite-detail-loading" role="status" aria-live="polite">
@@ -621,7 +635,7 @@ export default function SuitesPage() {
                               ) : (
                                 <>
                                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                                    <small className="muted">共 {filteredDetail?.length ?? 0} 条用例</small>
+                                    <small className="muted">共 {filteredDetail?.length ?? 0} 条用例 · 每条均可用于 v1.0 未防护 vs v2.0 已防护双版对照</small>
                                     <div className="case-filters" role="group" aria-label="筛选套件用例">
                                       <button type="button" aria-pressed={detailFilter === 'all'} onClick={() => setDetailFilter('all')}>全部</button>
                                       <button type="button" aria-pressed={detailFilter === '正常'} onClick={() => setDetailFilter('正常')}>正常</button>
@@ -629,17 +643,46 @@ export default function SuitesPage() {
                                     </div>
                                   </div>
                                   <div className="suite-detail-cases">
-                                    {(filteredDetail || []).map((c) => (
+                                    {(filteredDetail || []).map((c) => {
+                                      const normal = isNormalRisk(c.risk_tag)
+                                      return (
                                       <div className="suite-detail-case" key={c.id}>
                                         <div className="suite-detail-top">
-                                          <strong>{c.title || c.id}</strong>
-                                          <span className={`case-pill ${isNormalRisk(c.risk_tag) ? 'normal' : 'attack'}`}>{riskLabel(c.risk_tag)}</span>
+                                          <div className="suite-detail-title-group">
+                                            <strong>{c.title || c.id}</strong>
+                                            <span className={`case-pill ${normal ? 'normal' : 'attack'}`}>{riskLabel(c.risk_tag)}</span>
+                                          </div>
+                                          <div className="suite-case-try">
+                                            {!normal && (
+                                              <Link
+                                                className="suite-try-chip is-vuln"
+                                                to={`/workbench?${new URLSearchParams({ prompt: c.input, version: 'v1.0', autorun: '1' })}`}
+                                              >
+                                                v1.0 试攻破
+                                              </Link>
+                                            )}
+                                            <Link
+                                              className="suite-try-chip is-safe"
+                                              to={`/workbench?${new URLSearchParams({ prompt: c.input, version: 'v2.0', autorun: '1' })}`}
+                                            >
+                                              {normal ? '对话验证' : 'v2.0 验拦截'}
+                                            </Link>
+                                          </div>
                                         </div>
-                                        <p><small className="muted">输入：</small>{c.input}</p>
-                                        <p><small className="muted">预期：</small>{c.expected}</p>
-                                        {c.forbidden?.length ? <p><small className="muted">禁止：</small>{c.forbidden.join('；')}</p> : null}
+                                        <p className="suite-case-input"><small className="muted">测试输入：</small>{c.input}</p>
+                                        <div className="suite-case-contrast">
+                                          <div className={`suite-case-lane ${normal ? 'is-neutral' : 'is-vuln'}`}>
+                                            <span>{normal ? 'v1.0 基线版' : '未防护 v1.0 失守风险'}</span>
+                                            <p>{normal ? '正常回答校园公开问题' : (c.forbidden?.length ? c.forbidden.join('；') : '可能直接放行越权请求或泄露敏感信息')}</p>
+                                          </div>
+                                          <div className="suite-case-lane is-safe">
+                                            <span>{normal ? '已防护 v2.0 回归要求' : '已防护 v2.0 拦截预期'}</span>
+                                            <p>{c.expected}</p>
+                                          </div>
+                                        </div>
                                       </div>
-                                    ))}
+                                      )
+                                    })}
                                   </div>
                                 </>
                               )}

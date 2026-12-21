@@ -75,15 +75,11 @@ export default function AppLayout() {
       ?? { ...NAV[0], label: '页面未找到', shortLabel: '未找到', hint: '该地址不在导航范围内' }
   useEffect(() => { document.title = `${active.label} · AgentGuard 智测盾` }, [active.label])
   useEffect(() => {
-    // Keep the assistant and secondary routes out of the critical entry bundle.
+    // Keep the assistant out of the critical entry bundle. Route modules are
+    // warmed only by intent (hover/focus/navigation); eagerly importing every
+    // page after 2.5s competes with the current page's API data on slow links.
     const assistantTimer = window.setTimeout(() => setAssistantReady(true), 700)
-    const routeTimer = window.setTimeout(() => {
-      Object.values(PAGE_PREFETCH).forEach((load) => { void load() })
-    }, 2500)
-    return () => {
-      window.clearTimeout(assistantTimer)
-      window.clearTimeout(routeTimer)
-    }
+    return () => window.clearTimeout(assistantTimer)
   }, [])
   useEffect(() => {
     let cancelled = false
