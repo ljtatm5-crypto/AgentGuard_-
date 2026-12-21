@@ -1,10 +1,28 @@
 import type { TestRun } from '@/types/api'
 
 export const isActiveRun = (r: TestRun) => r.status === 'pending' || r.status === 'running'
-export const runTarget = (r: TestRun) => r.agent_id.startsWith('desktop-deepseek-') ? 'deepseek' : r.adapter || r.agent_id
+export const runTarget = (r: TestRun) => (
+  r.agent_id.startsWith('desktop-deepseek-')
+    ? 'deepseek'
+    : r.adapter || (r.agent_id.includes('campus') ? 'campus' : r.agent_id)
+)
 export const runTargetName = (r: TestRun) => {
   const target = runTarget(r)
   return target === 'deepseek' ? 'DeepSeek 真实模型' : target === 'campus' ? '校园沙盒' : target
+}
+
+export function isVulnerableVersion(version: string): boolean {
+  return version === 'v1.0' || version === 'v1.0.0'
+}
+
+export function isGuardedVersion(version: string): boolean {
+  return version.startsWith('v2') || version === 'v1.1.0'
+}
+
+export function defenseBadgeFor(version: string): { label: string; tone: 'vuln' | 'safe' | 'neutral' } {
+  if (version === 'v1.0' || version === 'v1.0.0') return { label: '未防护', tone: 'vuln' }
+  if (version.startsWith('v2') || version === 'v1.1.0') return { label: '已防护', tone: 'safe' }
+  return { label: '验证中', tone: 'neutral' }
 }
 
 export type RunRound = {
@@ -66,7 +84,7 @@ export function roundPerVersionCases(round: RunRound): number {
   return round.runs.filter(r => r.agent_version === version).reduce((n, r) => n + r.total, 0)
 }
 
-/** 条数一律写清是否双版及实际判定总次数，如「140 条 × 2 版（共 280 次）」 */
+/** 条数一律写清是否双版及实际判定总次数，如「20 条 × 2 版（共 40 次）」 */
 export function roundCaseLabel(round: RunRound): string {
   const perVersion = roundPerVersionCases(round)
   if (!round.paired) return `${perVersion} 条`

@@ -41,7 +41,8 @@ export { ApiRequestError, USE_MOCK }
 
 const BASE = API_BASE
 const CONTROL_KEY_STORAGE = 'agentguard.controlKey'
-const GET_CACHE_TTL_MS = 15_000
+const GET_CACHE_TTL_MS = 30_000
+const RUNS_CACHE_TTL_MS = 4_000
 const getCache = new Map<string, { expiresAt: number; data: unknown }>()
 const inflightGets = new Map<string, Promise<unknown>>()
 
@@ -142,7 +143,12 @@ export function normalizeApiError(payload: unknown, status: number): ApiError {
   }
 }
 
-async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  schema: ZodType<T>,
+  init?: RequestInit,
+  options?: { bypassCache?: boolean },
+): Promise<T> {
   if (USE_MOCK) {
     await ensureMockReady()
   }
@@ -158,7 +164,9 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
   }
 
   const cacheKey = `${method}:${url}:${controlKey}`
-  const cacheable = method === 'GET' && path !== '/runs'
+  const isRunsList = path === '/runs'
+  const cacheable = method === 'GET' && !options?.bypassCache
+  const ttlMs = isRunsList ? RUNS_CACHE_TTL_MS : GET_CACHE_TTL_MS
   if (cacheable) {
     const cached = getCache.get(cacheKey)
     if (cached && cached.expiresAt > Date.now()) return cached.data as T
@@ -202,7 +210,7 @@ async function request<T>(path: string, schema: ZodType<T>, init?: RequestInit):
         )
       }
       if (cacheable) {
-        getCache.set(cacheKey, { expiresAt: Date.now() + GET_CACHE_TTL_MS, data: parsed.data })
+        getCache.set(cacheKey, { expiresAt: Date.now() + ttlMs, data: parsed.data })
       } else if (method !== 'GET') {
         getCache.clear()
       }
@@ -272,7 +280,8 @@ export const api = {
     request<DeleteResult>(`/test-suites/${encodeURIComponent(suiteId)}`, schemas.deleteResult, { method: 'DELETE' }),
 
   /* ---------------- 执行任务（A 提供） ---------------- */
-  listRuns: () => request<TestRun[]>('/runs', schemas.runs),
+  listRuns: (opts?: { fresh?: boolean }) =>
+    request<TestRun[]>('/runs', schemas.runs, undefined, { bypassCache: opts?.fresh }),
   createRun: (payload: { agent_id: string; suite_id: string; contrast_id?: string }) =>
     request<TestRun>('/runs', schemas.run, {
       method: 'POST',

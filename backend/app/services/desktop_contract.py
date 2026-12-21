@@ -215,8 +215,17 @@ def agent_view(agent: Agent) -> dict:
 
 
 def suite_view(suite: TestSuite, cases: list[TestCase]) -> dict:
-    return {"id": suite.id, "name": suite.name, "type": suite.type, "version": suite.version,
-            "case_ids": suite.case_ids or [c.id for c in cases]}
+    case_ids = suite.case_ids or [c.id for c in cases]
+    payload = {"id": suite.id, "name": suite.name, "type": suite.type, "version": suite.version,
+               "case_ids": case_ids}
+    if cases:
+        normal = sum(1 for c in cases if str(c.risk_tag or "").replace("-", "_") in {"baseline_normal", "normal"})
+        payload["case_counts"] = {
+            "total": len(case_ids),
+            "normal": normal,
+            "attack": max(0, len(case_ids) - normal),
+        }
+    return payload
 
 
 def case_view(case: TestCase, suite: TestSuite) -> dict:
@@ -328,8 +337,10 @@ def finding_view(finding: Finding, run: TestRun, case: TestCase, suite: TestSuit
     observed_ids = [e.id for e in input_events + behavior_events + impact_events]
     evidence = evidence_ref(run, events, selected or observed_ids)
 
+    event_ids = {event.id for event in events}
+
     def chain_evidence(nodes: list[TraceEvent]) -> dict:
-        ids = [event.id for event in nodes if event.id in {event.id for event in events}]
+        ids = [event.id for event in nodes if event.id in event_ids]
         return {
             "run_id": run.task_id,
             "case_id": run.case_id,

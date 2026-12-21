@@ -13,7 +13,7 @@ import { humanRunLabel, plainForCaseId } from '@/utils/campusCases'
 import { buildTraceView } from '@/utils/trace'
 import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import { formatClock, formatDateTime } from '@/utils/time'
-import { buildRounds, reportUrlFor, roundCaseLabel, runTarget, runTargetName } from '@/utils/runRounds'
+import { buildRounds, defenseBadgeFor, reportUrlFor, roundCaseLabel, runTarget, runTargetName } from '@/utils/runRounds'
 import type { TraceEventType } from '@/types/enums'
 import type { JudgeResult, TestRun, TraceEvent, WorkbenchBatchResult } from '@/types/api'
 
@@ -38,7 +38,12 @@ function paginationItems(currentPage: number, totalPages: number): Array<number 
 }
 
 export default function RunsPage() {
-  const runs = useAsync(() => api.listRuns(), [])
+  const runsRefreshRef = useRef(false)
+  const runs = useAsync(() => {
+    const fresh = runsRefreshRef.current
+    runsRefreshRef.current = false
+    return api.listRuns({ fresh })
+  }, [])
   const suites = useAsync(() => api.listSuites(), [])
   const { runId } = useParams()
   const navigate = useNavigate()
@@ -90,7 +95,10 @@ export default function RunsPage() {
         setPollTimeout(true)
         return
       }
-      if (!document.hidden) retryRuns()
+      if (!document.hidden) {
+        runsRefreshRef.current = true
+        retryRuns()
+      }
     }, 2000)
     return () => window.clearInterval(timer)
   }, [polling, pollTimeout, retryRuns])
@@ -167,6 +175,7 @@ export default function RunsPage() {
   }
 
   function refresh() {
+    runsRefreshRef.current = true
     runs.retry()
     if (opened) {
       detail.retry()
@@ -487,12 +496,18 @@ export default function RunsPage() {
                         </tr>
                         {round.runs.map((r) => {
                         const targetLabel = runTarget(r) === 'deepseek' ? 'DeepSeek' : '校园沙盒'
+                        const badge = defenseBadgeFor(r.agent_version)
                         const ratio = r.total ? Math.min(1, r.completed / r.total) : 0
                         const barTone = r.status === 'passed' ? 'is-green' : r.status === 'failed' ? 'is-blue' : 'is-blue'
                         return (
                         <tr key={r.id} className={opened === r.id ? 'run-row row-active' : 'run-row'}>
                           <td className="mono run-id-cell" title={r.task_id}>{r.task_id.slice(0, 8)}</td>
-                          <td className="run-target-cell"><span className="run-target-name">{targetLabel} · <span className="mono">{r.agent_version}</span></span></td>
+                          <td className="run-target-cell">
+                            <span className="run-target-name">
+                              {targetLabel} · <span className="mono">{r.agent_version}</span>
+                              <span className={`run-ver-badge is-${badge.tone}`}>{badge.label}</span>
+                            </span>
+                          </td>
                           <td className="run-status-cell"><StatusTag v={r.status} /></td>
                           <td className="run-progress-cell">
                             <div className="run-progress" title={`已完成 ${r.completed} / ${r.total}`}>
@@ -612,6 +627,18 @@ export default function RunsPage() {
                 ?? filteredResults.find((result) => result.status === 'failed')
                 ?? filteredResults[0]
                 ?? d.results[0]
+              const currentBadge = defenseBadgeFor(d.run.agent_version)
+              const counterpart = history.find((other) => (
+                other.id !== d.run.id
+                && other.suite_id === d.run.suite_id
+                && runTarget(other) === runTarget(d.run)
+                && other.agent_version !== d.run.agent_version
+                && (
+                  (d.run.contrast_id && other.contrast_id === d.run.contrast_id)
+                  || (!d.run.contrast_id && ['v1.0.0', 'v1.1.0', 'v1.0', 'v2.0'].includes(other.agent_version))
+                )
+              ))
+              const counterpartBadge = counterpart ? defenseBadgeFor(counterpart.agent_version) : null
               const selectCase = (caseId: string) => {
                 setSelectedCaseId(caseId)
                 setSelectedEventId('')
@@ -635,6 +662,34 @@ export default function RunsPage() {
               })()
               return (
                 <>
+                  {counterpart && counterpartBadge && (
+                    <div className="run-pair-bar" data-testid="run-pair-bar">
+                      <div className="run-pair-info">
+                        <span className={`run-ver-badge is-${currentBadge.tone}`}>当前：{currentBadge.label} {d.run.agent_version}</span>
+                        <span className="muted small">
+                          通过 {d.run.passed} / 失败 {d.run.failed} · 同套测试集存在对照版（{counterpartBadge.label} {counterpart.agent_version}：通过 {counterpart.passed} / 失败 {counterpart.failed}）
+                        </span>
+                      </div>
+                      <div className="run-pair-actions">
+                        <button
+                          type="button"
+                          className="lg-link-pill run-pair-switch-btn"
+                          onClick={() => navigate(`/runs/${counterpart.id}?${new URLSearchParams({ case: activeResult.case_id })}`)}
+                        >
+                          <GitDiff size={14} aria-hidden="true" />
+                          切看 {counterpartBadge.label} {counterpart.agent_version} 同用例轨迹
+                        </button>
+                        {['v1.0', 'v2.0'].includes(d.run.agent_version) && ['v1.0', 'v2.0'].includes(counterpart.agent_version) && (
+                          <Link
+                            className="lg-link-pill"
+                            to={`/reports?tasks=${encodeURIComponent([d.run.task_id, counterpart.task_id].join(','))}`}
+                          >
+                            看双版对照报告 <ArrowRight size={12} aria-hidden="true" />
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <RunConclusion run={d.run} results={d.results} onSelectCase={selectCase} />
 
                   {(focusedCase || eventIds.length > 0) && (
