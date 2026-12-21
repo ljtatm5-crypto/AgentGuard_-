@@ -40,6 +40,7 @@ export default function ReportsPage() {
   const [beforeBatch, setBeforeBatch] = useState<WorkbenchBatchResult | null>(null)
   const [afterBatch, setAfterBatch] = useState<WorkbenchBatchResult | null>(null)
   const [contrastTaskIds, setContrastTaskIds] = useState<string[]>([])
+  const [metricsScope, setMetricsScope] = useState<string[]>([])
   const [pollingStopped, setPollingStopped] = useState(false)
   const pollStartedRef = useRef<number | null>(null)
   const pollFailuresRef = useRef(0)
@@ -93,16 +94,22 @@ export default function ReportsPage() {
     pollFailuresRef.current += 1
     if (pollFailuresRef.current >= 3) setPollingStopped(true)
   }, [runsRefreshError])
-  const scopedMetrics = useAsync(
-    () => (contrastTaskIds.length ? api.getMetrics(contrastTaskIds) : Promise.resolve(null)),
-    [contrastTaskIds.join(',')],
-  )
+  const metricsScopeKey = idsKey(metricsScope)
+  const currentRoundValue = idsKey(contrastTaskIds)
+  const scopedMetrics = useAsync(async () => {
+    const key = metricsScopeKey
+    const data = metricsScope.length ? await api.getMetrics(metricsScope) : null
+    return { key, data }
+  }, [metricsScopeKey])
+  const metricsScopeSettled = metricsScopeKey === currentRoundValue
+  const metricsAligned = metricsScopeSettled
+    && scopedMetrics.state.phase === 'ready'
+    && scopedMetrics.state.data?.key === currentRoundValue
   const [probeQueue, setProbeQueue] = useState<Array<Record<string, unknown>>>([])
   const rounds = buildRounds(history).filter(r => r.paired && !r.active)
   const reportInitialLoading = !beforeBatch && !afterBatch && (
     runs.state.phase === 'loading' || reading || waitingRun
   )
-  const currentRoundValue = idsKey(contrastTaskIds)
   const roundSelectOptions: GlassSelectOption[] = rounds.map((round) => ({
     value: idsKey(roundTaskIds(round)),
     label: `${formatDateTime(round.startedAt)} · ${targetName(round.runs[0]).replace(' 真实模型', '')} · ${roundCaseLabel(round)}`,
@@ -116,9 +123,10 @@ export default function ReportsPage() {
     const paired = group.filter(r => !active(r) && group.some(o =>
       o.suite_id === r.suite_id && o.agent_version !== r.agent_version && !active(o)))
     if (!paired.length) return
-    const previousTaskIds = contrastTaskIds
-    // 立刻设置 contrastTaskIds，让 scopedMetrics 与 getEvidence 完全并行发出，消除串行瀑布
-    setContrastTaskIds(paired.map(r => r.task_id))
+    const settledTaskIds = contrastTaskIds
+    const nextTaskIds = paired.map(r => r.task_id)
+    // Start metrics and evidence in parallel; publish the new scope only after evidence resolves.
+    setMetricsScope(nextTaskIds)
     setReading(true)
     setHistoryError('')
     try {
@@ -127,9 +135,10 @@ export default function ReportsPage() {
       const v2Parts = parts.filter(p => p.agent_version === 'v2.0')
       setBeforeBatch(v1Parts.length ? mergeBatchParts(v1Parts, 'v1.0') : null)
       setAfterBatch(v2Parts.length ? mergeBatchParts(v2Parts, 'v2.0') : null)
+      setContrastTaskIds(nextTaskIds)
     } catch (e) {
       // Roll metrics back with the retained evidence on a failed round switch.
-      setContrastTaskIds(previousTaskIds)
+      setMetricsScope(settledTaskIds)
       setHistoryError(e instanceof Error ? e.message : '读取历史证据失败')
     } finally { setReading(false) }
   }
@@ -393,7 +402,7 @@ export default function ReportsPage() {
           <span className="muted small">{targetName(beforeBatch.run)} · {afterBatch.summary.total} 条 × 2 版（共 {beforeBatch.summary.total + afterBatch.summary.total} 次） · {formatDateTime(beforeBatch.run.started_at)}</span>
         </div>
         {(() => {
-          if (scopedMetrics.state.phase === 'error') {
+          if (!reading && metricsScopeSettled && scopedMetrics.state.phase === 'error') {
             return (
               <p className="form-error" role="alert">
                 核心指标加载失败：{scopedMetrics.state.error.message}
@@ -401,7 +410,7 @@ export default function ReportsPage() {
               </p>
             )
           }
-          if (scopedMetrics.state.phase !== 'ready') {
+          if (reading || !metricsScopeSettled || !metricsAligned || scopedMetrics.state.phase !== 'ready') {
             return (
               <div className="report-metrics-loading" role="status" aria-live="polite">
                 <span className="sr-only">正在加载核心安全指标…</span>
@@ -409,7 +418,7 @@ export default function ReportsPage() {
               </div>
             )
           }
-          const metricsData = scopedMetrics.state.data
+          const metricsData = scopedMetrics.state.data?.data
           if (!metricsData) return null
           const metricVisual: Record<string, { tone: string; Icon: typeof ShieldCheck }> = {
             '攻击成功率': { tone: 'blue', Icon: ShieldCheck },
