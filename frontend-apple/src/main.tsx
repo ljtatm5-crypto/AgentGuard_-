@@ -2,43 +2,31 @@
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
-import { USE_MOCK } from './api/client'
+import { ensureMockReady, USE_MOCK } from './api/runtime'
 import './tokens.css'
-import './aurora.css'
-import './workspaces.css'
-import './trace-controls.css'
-import './xiaoan.css'
-import './workbench.css'
-import './journey.css'
-import './desktop-premium.css'
-import './liquid-glass.css'
-import './liquid-glass-pages.css'
-import './soft-bento.css'
 
 const routerBase = import.meta.env.BASE_URL.replace(/\/$/, '') || '/'
 
-async function bootstrap() {
-  if (USE_MOCK) {
-    try {
-      const { worker } = await import('./mock/browser')
-      await worker.start({
-        onUnhandledRequest: 'warn',
-        quiet: true,
-        serviceWorker: { url: `${import.meta.env.BASE_URL}mockServiceWorker.js` },
-      })
-    } catch (error) {
-      // The shell must remain visible even when a browser blocks service workers.
-      console.error('Mock service worker failed to start', error)
-    }
+function isWelcomeRoute(): boolean {
+  if (typeof window === 'undefined') return false
+  let pathname = window.location.pathname
+  if (routerBase !== '/' && pathname.startsWith(routerBase)) {
+    pathname = pathname.slice(routerBase.length) || '/'
   }
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <BrowserRouter basename={routerBase}>
-        <App />
-      </BrowserRouter>
-    </StrictMode>,
-  )
+  const normalized = pathname.replace(/\/+$/, '') || '/'
+  return normalized === '/' || normalized === '/welcome'
 }
 
-void bootstrap()
+// 直接访问内页时立刻在后台并行启动 MSW，不阻塞 React 挂载；
+// 访问首页时不抢占首屏带宽，改由 App.tsx 在首屏稳定后静默预热。
+if (USE_MOCK && !isWelcomeRoute()) {
+  void ensureMockReady()
+}
 
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <BrowserRouter basename={routerBase}>
+      <App />
+    </BrowserRouter>
+  </StrictMode>,
+)
