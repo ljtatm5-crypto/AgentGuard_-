@@ -619,6 +619,22 @@ export const handlers = [
     return HttpResponse.json(run)
   }),
 
+  http.get(mockApiPath('/runs/batch'), ({ request }) => {
+    const params = new URL(request.url).searchParams
+    const ids = (params.get('task_ids') || '').split(',')
+    if (ids.includes('') || ids.length > 16 || new Set(ids).size !== ids.length) {
+      return err('invalid_tasks', '每批需提供 1 至 16 个不同的任务编号', 422)
+    }
+    const parts = []
+    for (const id of ids) {
+      const run = findRun(id)
+      if (!run) return notFound('运行记录', id)
+      parts.push(params.get('evidence') === 'true'
+        ? buildEvidenceForRun(run) : { run, results: buildJudgeResults(run) })
+    }
+    return HttpResponse.json(parts)
+  }),
+
   http.get(mockApiPath('/runs/:id'), ({ params, request }) => {
     const run = findRun(String(params.id))
     if (!run) return notFound('运行记录', String(params.id))
