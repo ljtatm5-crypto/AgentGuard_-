@@ -116,6 +116,7 @@ export default function ReportsPage() {
     const paired = group.filter(r => !active(r) && group.some(o =>
       o.suite_id === r.suite_id && o.agent_version !== r.agent_version && !active(o)))
     if (!paired.length) return
+    const previousTaskIds = contrastTaskIds
     // 立刻设置 contrastTaskIds，让 scopedMetrics 与 getEvidence 完全并行发出，消除串行瀑布
     setContrastTaskIds(paired.map(r => r.task_id))
     setReading(true)
@@ -127,6 +128,8 @@ export default function ReportsPage() {
       setBeforeBatch(v1Parts.length ? mergeBatchParts(v1Parts, 'v1.0') : null)
       setAfterBatch(v2Parts.length ? mergeBatchParts(v2Parts, 'v2.0') : null)
     } catch (e) {
+      // Roll metrics back with the retained evidence on a failed round switch.
+      setContrastTaskIds(previousTaskIds)
       setHistoryError(e instanceof Error ? e.message : '读取历史证据失败')
     } finally { setReading(false) }
   }

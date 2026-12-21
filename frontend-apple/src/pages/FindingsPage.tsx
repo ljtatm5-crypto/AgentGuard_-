@@ -9,7 +9,7 @@ import { ChainDrawerSkeleton } from '@/components/Shimmer'
 import { FindingStatusTag, SeverityTag } from '@/components/Tags'
 import { useAsync } from '@/hooks/useAsync'
 import { FINDING_STATUS_LABELS, RISK_TAG_LABELS, SEVERITY_LABELS, SEVERITY_ORDER } from '@/types/enums'
-import { defenseBadgeFor } from '@/utils/runRounds'
+import { defenseBadgeFor, runTarget } from '@/utils/runRounds'
 import { formatDateTime } from '@/utils/time'
 import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import type { Finding } from '@/types/api'
@@ -72,14 +72,30 @@ export default function FindingsPage() {
     [selected],
   )
   const findings = useMemo(() => (state.phase === 'ready' ? state.data : []), [state])
-  const hasGuardedPassRun = useMemo(
-    () => runs.state.phase === 'ready' && runs.state.data.some((run) => (
-      (run.agent_version.startsWith('v2') || run.agent_version === 'v1.1.0')
+  const runHistory = runs.state.phase === 'ready' ? runs.state.data : []
+
+  // Only mark a finding as blocked by v2.0 when a guarded run matches the same
+  // target, suite (and suite version), and either the same contrast batch or a
+  // later run for legacy records without contrast_id.
+  function hasMatchedGuardedRegression(finding: Finding): boolean {
+    if (finding.status === 'mitigated') return true
+    if (defenseBadgeFor(finding.agent_version).tone !== 'vuln') return false
+    const sourceRun = runHistory.find((run) => run.task_id === finding.evidence.run_id)
+    if (!sourceRun) return false
+    return runHistory.some((run) => (
+      defenseBadgeFor(run.agent_version).tone === 'safe'
       && run.status === 'passed'
       && run.failed === 0
-    )),
-    [runs.state],
-  )
+      && run.suite_id === sourceRun.suite_id
+      && run.suite_version === sourceRun.suite_version
+      && runTarget(run) === runTarget(sourceRun)
+      && (
+        sourceRun.contrast_id
+          ? run.contrast_id === sourceRun.contrast_id
+          : run.started_at >= sourceRun.started_at
+      )
+    ))
+  }
   const hasActiveFilter = Boolean(filterRisk || filterSeverity || filterStatus || searchQuery.trim())
   const filteredFindings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -431,7 +447,7 @@ export default function FindingsPage() {
                 {pageFindings.map((f) => {
                   const isOpen = selected === f.id
                   const verBadge = defenseBadgeFor(f.agent_version)
-                  const mitigatedInV2 = f.status === 'mitigated' || (verBadge.tone === 'vuln' && hasGuardedPassRun)
+                  const mitigatedInV2 = hasMatchedGuardedRegression(f)
                   return (
                     <Fragment key={f.id}>
                       <tr
@@ -565,7 +581,7 @@ export default function FindingsPage() {
               const activeObserved = (activeNode.basis ?? (activeNode.evidence.event_ids.length > 0 ? 'observed' : 'inferred')) === 'observed'
               const activeConfidence = activeNode.confidence ?? (activeObserved ? 0.95 : 0.35)
               const detailScenario = RISK_TO_SCENARIO[detail.risk_tag] || 'injection'
-              const detailMitigated = detail.status === 'mitigated' || hasGuardedPassRun
+              const detailMitigated = hasMatchedGuardedRegression(detail)
               return (
                 <>
                 <div className="finding-contrast-strip" data-testid="finding-contrast-strip">
