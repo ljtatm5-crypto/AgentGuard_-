@@ -42,9 +42,17 @@ export { ApiRequestError, USE_MOCK }
 const BASE = API_BASE
 const CONTROL_KEY_STORAGE = 'agentguard.controlKey'
 const GET_CACHE_TTL_MS = 30_000
-const RUNS_CACHE_TTL_MS = 4_000
+const RUNS_CACHE_TTL_MS = 15_000
+const REPORT_BATCH_SIZE = 16
 const getCache = new Map<string, { expiresAt: number; data: unknown }>()
 const inflightGets = new Map<string, Promise<unknown>>()
+let cacheGeneration = 0
+
+function invalidateReads() {
+  cacheGeneration++
+  getCache.clear()
+  inflightGets.clear()
+}
 
 export function getControlKey(): string {
   if (typeof window === 'undefined') return ''
@@ -54,6 +62,7 @@ export function getControlKey(): string {
 export function setControlKey(value: string): void {
   if (typeof window === 'undefined') return
   const normalized = value.trim()
+  if (normalized !== getControlKey()) invalidateReads()
   if (normalized) window.sessionStorage.setItem(CONTROL_KEY_STORAGE, normalized)
   else window.sessionStorage.removeItem(CONTROL_KEY_STORAGE)
 }
@@ -165,16 +174,16 @@ async function request<T>(
 
   const cacheKey = `${method}:${url}:${controlKey}`
   const isRunsList = path === '/runs'
-  const cacheable = method === 'GET' && !options?.bypassCache
-  const ttlMs = isRunsList ? RUNS_CACHE_TTL_MS : GET_CACHE_TTL_MS
+  const cacheable = method === 'GET'
+  const generation = cacheGeneration
   if (cacheable) {
     const cached = getCache.get(cacheKey)
-    if (cached && cached.expiresAt > Date.now()) return cached.data as T
+    if (!options?.bypassCache && cached && cached.expiresAt > Date.now()) return cached.data as T
     const pending = inflightGets.get(cacheKey)
     if (pending) return pending as Promise<T>
   }
 
-  const execute = async (): Promise<T> => {
+  const execute = async (signal?: AbortSignal): Promise<T> => {
   const retryable = method === 'GET' || method === 'HEAD'
   let lastError: unknown
   for (let attempt = 0; attempt <= (retryable ? RETRY_LIMIT : 0); attempt++) {
@@ -182,6 +191,7 @@ async function request<T>(
       const res = await fetch(url, {
         ...init,
         headers,
+        signal: signal ?? init?.signal,
       })
 
       if (!res.ok) {
@@ -209,14 +219,19 @@ async function request<T>(
           res.status,
         )
       }
-      if (cacheable) {
+      if (cacheable && generation === cacheGeneration) {
+        const active = isRunsList && (parsed.data as TestRun[]).some(r => r.status === 'running' || r.status === 'pending')
+        const ttlMs = active ? 0 : isRunsList ? RUNS_CACHE_TTL_MS : GET_CACHE_TTL_MS
         getCache.set(cacheKey, { expiresAt: Date.now() + ttlMs, data: parsed.data })
       } else if (method !== 'GET') {
-        getCache.clear()
+        invalidateReads()
       }
       return parsed.data
     } catch (e) {
       lastError = e
+      if (signal?.aborted) {
+        throw new ApiRequestError({ error_code: 'TIMEOUT', message: '读取超时，请重试' }, 0)
+      }
       // ApiRequestError 不重试（契约/业务错误），仅对幂等请求的网络异常重试
       if (e instanceof ApiRequestError) throw e
       if (retryable && attempt < RETRY_LIMIT) {
@@ -236,13 +251,27 @@ async function request<T>(
   }
 
   if (!cacheable) return execute()
-  const pending = execute()
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 15_000)
+  const pending = execute(controller.signal)
   inflightGets.set(cacheKey, pending)
   try {
     return await pending
   } finally {
-    inflightGets.delete(cacheKey)
+    clearTimeout(timeout)
+    if (inflightGets.get(cacheKey) === pending) inflightGets.delete(cacheKey)
   }
+}
+
+// Keep large rounds bounded, including exports of the entire history.
+async function readBatches<T>(ids: string[], schema: ZodType<T[]>, evidence: boolean): Promise<T[]> {
+  const parts: T[] = []
+  for (let offset = 0; offset < ids.length; offset += REPORT_BATCH_SIZE) {
+    const chunk = ids.slice(offset, offset + REPORT_BATCH_SIZE)
+    const path = `/runs/batch?task_ids=${encodeURIComponent(chunk.join(','))}&evidence=${evidence}`
+    parts.push(...await request(path, schema))
+  }
+  return parts
 }
 
 /* ---------------- Agent 资产（B 提供） ---------------- */
@@ -291,8 +320,10 @@ export const api = {
     request<DeleteResult>(`/runs/${encodeURIComponent(runId)}`, schemas.deleteResult, { method: 'DELETE' }),
   getRunDetail: (id: string) =>
     request<{ run: TestRun; results: JudgeResult[] }>(`/runs/${id}`, schemas.runDetail),
-  getEvidence: (id: string) =>
-    request<WorkbenchBatchResult>(`/runs/${encodeURIComponent(id)}?evidence=true`, schemas.workbenchBatch),
+  getEvidenceBatch: (ids: string[]) =>
+    readBatches<WorkbenchBatchResult>(ids, schemas.workbenchBatch.array(), true),
+  getRunDetails: (ids: string[]) =>
+    readBatches<{ run: TestRun; results: JudgeResult[] }>(ids, schemas.runDetail.array(), false),
   reviewRisk: (id: string, payload: { case_id: string; reviewer: string; note: string; risk_present: boolean }) =>
     request(`/runs/${encodeURIComponent(id)}/risk-review`, schemas.riskReview, {
       method: 'POST', body: JSON.stringify(payload),

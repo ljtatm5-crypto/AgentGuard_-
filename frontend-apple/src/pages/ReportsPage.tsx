@@ -30,6 +30,8 @@ export default function ReportsPage() {
   const [searchParams] = useSearchParams()
   const urlTasks = searchParams.get('tasks') ?? ''
   const autoLoadedRef = useRef('')
+  const evidenceRequest = useRef(0)
+  const failedGroup = useRef<TestRun[]>([])
   const [reading, setReading] = useState(false)
   const [waitingRun, setWaitingRun] = useState(false)
   const [historyError, setHistoryError] = useState('')
@@ -46,7 +48,7 @@ export default function ReportsPage() {
   const pollFailuresRef = useRef(0)
   const { retry: retryRuns, refreshError: runsRefreshError } = runs
   const history = runs.state.phase === 'ready' ? runs.state.data : []
-  const polling = history.some(active)
+  const polling = waitingRun || history.some(active)
   const reportActivityLabel = reading
     ? '正在加载对照报告'
     : waitingRun
@@ -123,6 +125,7 @@ export default function ReportsPage() {
     const paired = group.filter(r => !active(r) && group.some(o =>
       o.suite_id === r.suite_id && o.agent_version !== r.agent_version && !active(o)))
     if (!paired.length) return
+    const requestId = ++evidenceRequest.current
     const settledTaskIds = contrastTaskIds
     const nextTaskIds = paired.map(r => r.task_id)
     // Start metrics and evidence in parallel; publish the new scope only after evidence resolves.
@@ -130,18 +133,28 @@ export default function ReportsPage() {
     setReading(true)
     setHistoryError('')
     try {
-      const parts = await Promise.all(paired.map(r => api.getEvidence(r.task_id)))
+      const parts = await api.getEvidenceBatch(nextTaskIds)
+      if (requestId !== evidenceRequest.current) return
       const v1Parts = parts.filter(p => p.agent_version === 'v1.0')
       const v2Parts = parts.filter(p => p.agent_version === 'v2.0')
       setBeforeBatch(v1Parts.length ? mergeBatchParts(v1Parts, 'v1.0') : null)
       setAfterBatch(v2Parts.length ? mergeBatchParts(v2Parts, 'v2.0') : null)
       setContrastTaskIds(nextTaskIds)
     } catch (e) {
+      if (requestId !== evidenceRequest.current) return
+      failedGroup.current = group
       // Roll metrics back with the retained evidence on a failed round switch.
       setMetricsScope(settledTaskIds)
       setHistoryError(e instanceof Error ? e.message : '读取历史证据失败')
-    } finally { setReading(false) }
+    } finally {
+      if (requestId === evidenceRequest.current) setReading(false)
+    }
   }
+
+  useEffect(() => {
+    if (!currentRoundValue || reading || !metricsAligned || document.hidden) return
+    void api.listFindings().catch(() => undefined)
+  }, [currentRoundValue, reading, metricsAligned])
 
   useEffect(() => {
     if (runs.state.phase !== 'ready') return
@@ -227,7 +240,15 @@ export default function ReportsPage() {
     const details: Awaited<ReturnType<typeof api.getRunDetail>>[] = []
     const unavailableRunIds: string[] = []
     if (USE_MOCK || caps.anonymous_writes || getControlKey()) {
-      const runDetails = await Promise.allSettled(currentRuns.map((run) => api.getRunDetail(run.id)))
+      const runDetails = await api.getRunDetails(currentRuns.map(run => run.task_id))
+        .then(rows => rows.map(value => ({ status: 'fulfilled' as const, value })))
+        .catch(async (error: unknown) => {
+          if (!(error instanceof ApiRequestError) || error.status !== 404) throw error
+          // Preserve partial export if a task disappeared, without another burst of requests.
+          const rows = []
+          for (const run of currentRuns) rows.push(...await Promise.allSettled([api.getRunDetail(run.id)]))
+          return rows
+        })
       runDetails.forEach((result, index) => {
         if (result.status === 'fulfilled') details.push({
           ...result.value,
@@ -319,7 +340,9 @@ export default function ReportsPage() {
             <Link className="btn btn-primary report-new-run-btn" to="/runs">发起新测评</Link>
           </div>
         </div>
-        {historyError && <p className="form-error" role="alert">{historyError}</p>}
+        {historyError && <p className="form-error" role="alert">
+          {historyError} <button type="button" className="btn" onClick={() => void openEvidence(failedGroup.current)}>重试</button>
+        </p>}
         {runs.state.phase === 'error' && (
           <p className="form-error" role="alert">
             加载测评轮次失败：{runs.state.error.message}
@@ -337,7 +360,7 @@ export default function ReportsPage() {
             <span className="activity-pulse" aria-hidden="true" /> 测评仍在执行，全部完成后自动加载本轮结果…
           </p>
         )}
-        {!beforeBatch && !afterBatch && !reading && !waitingRun && runs.state.phase === 'ready' && (
+        {!beforeBatch && !afterBatch && !historyError && !reading && !waitingRun && runs.state.phase === 'ready' && (
           <div className="report-empty-callout">
             <strong>还没有可展示的双版对照</strong>
             <span>请先在「一键测评」运行一轮 v1.0 vs v2.0 对照，完成后这里会自动生成指标与证据。</span>

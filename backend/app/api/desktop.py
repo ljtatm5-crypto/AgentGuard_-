@@ -843,6 +843,38 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
     return run_view(rows, suite)
 
 
+@router.get("/runs/batch")
+def run_batch(task_ids: str, db: Session = Depends(get_db), evidence: bool = False):
+    """Read one report in two queries. Same private-read guard as /runs/{task_id}."""
+    ids = task_ids.split(",")
+    if not all(ids) or len(ids) > 16 or len(set(ids)) != len(ids):
+        raise DesktopError(422, "invalid_tasks", "每批需提供 1 至 16 个不同的任务编号")
+    query = (
+        select(TestRun, TestSuite.version)
+        .outerjoin(TestSuite, TestSuite.id == TestRun.suite_id)
+        .where(TestRun.task_id.in_(ids))
+        .order_by(TestRun.created_at, TestRun.id)
+    )
+    grouped = defaultdict(list)
+    versions = {}
+    for row, version in db.execute(query):
+        grouped[row.task_id].append(row)
+        versions[row.task_id] = version
+    if len(grouped) != len(ids):
+        raise DesktopError(404, "run_not_found", "运行任务不存在")
+    event_map = events_by_run(db, [row for rows in grouped.values() for row in rows])
+    parts = []
+    for task_id in ids:
+        rows = grouped[task_id]
+        version = versions[task_id]
+        run = run_view(rows, SimpleNamespace(version=version) if version is not None else None)
+        if evidence:
+            parts.append(batch_evidence(run, db, rows=rows, event_map=event_map))
+        else:
+            parts.append({"run": run, "results": [judge_view(row, event_map.get(row.id, [])) for row in rows]})
+    return parts
+
+
 @router.get("/runs/{task_id}")
 def run_detail(task_id: str, db: Session = Depends(get_db), evidence: bool = False):
     rows = task_rows(db, task_id)
