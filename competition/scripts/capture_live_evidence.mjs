@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const repo = process.cwd();
-const base = (process.env.AGENTGUARD_FRONTEND_URL || 'https://agent-guard-kohl.vercel.app').replace(/\/$/, '');
+const base = (process.env.AGENTGUARD_FRONTEND_URL || 'https://www.atmwdbl.cn').replace(/\/$/, '');
 const evidenceRoot = process.env.AGENTGUARD_EVIDENCE_DIR
   ? path.resolve(process.env.AGENTGUARD_EVIDENCE_DIR)
   : path.join(repo, 'competition/04_运行证据');

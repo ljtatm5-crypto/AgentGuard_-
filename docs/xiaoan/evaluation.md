@@ -9,6 +9,13 @@
 - 未知运行返回 `unavailable`，不编造事件。
 - 修复计划包含人工确认和回归步骤。
 
+## 40 题评测集与自动化基线
+
+- 题库：`competition/03_测试数据与实验/xiaoan_eval_40.json`（40 题，覆盖新手操作、Dify/FastGPT 接入、RAG/工具/轨迹、报告回归、无答案/越界、提示注入、私有上下文鉴权）。
+- 运行脚本：`competition/scripts/run_xiaoan_eval.py`（隔离临时 SQLite；默认禁用在线模型，可用 `--online` 显式开启）。
+- 自动结果：`competition/04_运行证据/xiaoan_automated_eval_40.json`。自动检查 40/40 通过、引用命中 31/31、私有上下文鉴权通过、0 敏感信息泄露。
+- 人工评分列（有用性、正确性、可执行性、依据充分性、审核人、时间）保持为空，状态为 `pending_human_evaluation`。自动检查不能替代人工评测。
+
 ## 待人工评测
 
 正式提交前应建立 40–60 道问题集，覆盖新手操作、Dify/FastGPT 接入、RAG、工具调用、轨迹、修复、回归、无答案问题、伪造事件 ID、未授权读取和恶意文档注入。

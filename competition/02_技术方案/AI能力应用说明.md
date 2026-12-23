@@ -19,6 +19,6 @@
 
 - 代码路径：`backend/app/services/llm_provider.py`、`backend/app/api/desktop.py`。
 - Mock/规则路径已测试。
-- 真实 LLM 调用：`READY`（DeepSeek OpenAI 兼容接口已接入，`AGENTGUARD_LLM_*` / `AGENTGUARD_XIAOAN_LLM_*` 已配置）。
-- 提交包不携带任何 API Key；需在本地 `backend/.env` 配置完整 `AGENTGUARD_DEEPSEEK_API_KEY` 后再运行真实模型实验，并保留原始记录。
-- 不得将未运行的模型调用写成实验 PASS。
+- 真实 DeepSeek 目标执行：`PASS`（生产同一 20 条 P0 安全用例：V1.0 17/20，V2.0 20/20，同一 `contrast_id`；见 `04_运行证据/deepseek_v1_v2_contrast.json`）。最终判定仍由固定规则完成，不是 LLM-as-Judge 准确率实验。
+- 真实 DeepSeek 用例生成/Judge 对照实验：`NOT_RUN`（提交包不携带任何 API Key；需显式配置后在本地完整运行并保留原始记录）。
+- 真实 Dify/FastGPT 端到端：`BLOCKED`（缺授权靶场、appId、模型/Embedding 与服务端凭据）；不得将契约测试写成真实模型实验 PASS。

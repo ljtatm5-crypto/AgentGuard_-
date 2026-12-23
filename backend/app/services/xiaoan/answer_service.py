@@ -19,7 +19,7 @@ from app.services.xiaoan.retrieval import hybrid_search, source_by_id
 logger = logging.getLogger("agentguard.xiaoan")
 
 ALLOWED_ROUTES = {"/", "/guide", "/workbench", "/overview", "/agents", "/test-suites", "/runs", "/findings", "/reports", "/settings"}
-_SCOPE_RE = re.compile(r"(agentguard|智测盾|小安|测试|用例|执行|任务|轨迹|事件|证据|判定|缺陷|攻击|注入|越权|权限|授权|接入|dify|fastgpt|rag|报告|precision|recall|f1|回归|修复|令牌|数据|安全|智能体|模型|页面|设置|总览|指标|规则|审计|api|key|入门|复核|误报|对照|沙盒|deepseek|新手|第一次使用|开始使用|操作步骤|失败|通过率|异常|风险)", re.I)
+_SCOPE_RE = re.compile(r"(agentguard|智测盾|小安|测试|用例|执行|任务|轨迹|事件|证据|判定|缺陷|攻击|注入|越权|权限|授权|接入|dify|fastgpt|rag|报告|precision|recall|f1|回归|修复|令牌|数据|安全|智能体|模型|页面|设置|总览|指标|规则|审计|api|key|入门|复核|误报|对照|沙盒|deepseek|mock|后端|一键测评|测评|步骤|导出|格式|白名单|日志|脱敏|chatid|appid|conversation_id|embedding|环境变量|新手|第一次使用|开始使用|操作步骤|失败|通过率|异常|风险)", re.I)
 _GREETING_RE = re.compile(r"^(你好|hi|hello|嗨|在吗)[!！。?？\s]*$", re.I)
 _THANKS_RE = re.compile(r"谢谢|感谢")
 _META_RE = re.compile(r"(你是谁|你叫什么|介绍一下自己|能做什么|会什么|怎么用你)", re.I)

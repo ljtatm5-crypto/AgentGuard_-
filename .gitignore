@@ -3,7 +3,12 @@
 **/__pycache__/
 **/.pytest_cache/
 **/*.py[cod]
-**/agentguard.db
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
 **/*.tsbuildinfo
 
 # Local environment and generated output
@@ -15,8 +20,15 @@
 .docx_split_*/
 **/node_modules/
 frontend-apple/dist/
+playwright-report/
+test-results/
+coverage/
 
 **/*.egg-info/
 competition/dist/
 .ai-reviews/
 .tmp-audit/
+.vercel/
+.netlify/
+*.pem
+*.key

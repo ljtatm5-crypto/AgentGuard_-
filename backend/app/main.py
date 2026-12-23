@@ -12,6 +12,7 @@ from app.db.session import SessionLocal, check_db_connection, init_db
 from app.security.access import WriteAccessMiddleware
 from app.services.seed import ensure_demo_data
 from app.services.desktop_contract import ensure_desktop_data
+from app.services.run_queue import ensure_run_jobs_table
 from app.services.xiaoan.knowledge_loader import ensure_assistant_schema, ensure_xiaoan_knowledge
 
 settings = get_settings()
@@ -26,6 +27,7 @@ async def lifespan(_: FastAPI):
     try:
         ensure_demo_data(db)
         ensure_desktop_data(db)
+        ensure_run_jobs_table(db)
         if settings.xiaoan_enabled:
             ensure_assistant_schema(db)
             ensure_xiaoan_knowledge(db)
@@ -104,7 +106,10 @@ def capabilities():
         "anonymous_writes": settings.allow_anonymous_writes,
         "writes_require_auth": not settings.allow_anonymous_writes,
         "max_cases_per_run": settings.max_cases_per_run,
-        "async_tasks": False,
+        "async_tasks": True,
+        "async_runs_enabled": settings.async_runs,
+        "async_max_cases_per_run": settings.async_max_cases_per_run,
+        "async_worker_configured": bool(settings.worker_token.strip()),
         "database": "postgresql" if settings.database_url.startswith(("postgresql", "postgres")) else "sqlite",
         "migrations": "alembic",
         "auto_create_schema": settings.db_auto_create,
