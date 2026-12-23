@@ -246,6 +246,14 @@ def test_off_topic_and_identity_answers_are_explicit():
             assert "学习中" in answer["conclusion"]
             assert answer["confidence"] < 0.4
 
+            for question in ("Mock 模式和真实后端模式有什么区别？", "一键测评的完整步骤是什么？"):
+                scoped = client.post("/api/v2/assistant/chat", json={
+                    "message": question,
+                    "context": {"page": "/guide"},
+                })
+                assert scoped.status_code == 200, scoped.text
+                assert scoped.json()["answer"]["sources"]
+
             identity = client.post("/api/v2/assistant/chat", json={
                 "message": "你是谁？",
                 "context": {"page": "/overview"},

@@ -1,131 +1,21 @@
 {
-  "generated_at": "2026-12-20T10:41:41.887Z",
+  "generated_at": "2026-12-23T12:36:21.423Z",
   "root": "competition/04_运行证据",
   "files": [
     {
-      "path": "当前版本页面截图\\01-欢迎页-1440.png",
-      "bytes": 1205312,
-      "sha256": "8120bf0c3c68bfa7eb6ba78a9f60184abc1b57dd7e15e6137e7c28931f532c5d"
+      "path": "README.md",
+      "bytes": 3677,
+      "sha256": "c05ff049e82027d7fd9293b49c868a9c5cc29d8f8bf238cfdf7501de0ef17435"
     },
     {
-      "path": "当前版本页面截图\\01-欢迎页-390.png",
-      "bytes": 352194,
-      "sha256": "3b4db29e0ffe5315a73c360fd1a08e382cdfad2f2c6f1f0a82c240d1a9f77751"
-    },
-    {
-      "path": "当前版本页面截图\\02-项目导览-1440.png",
-      "bytes": 490130,
-      "sha256": "a17bdae8103303fecf692805b1a0c5dea4db3d3ac9ee53c0ce4c718eedb0e5da"
-    },
-    {
-      "path": "当前版本页面截图\\02-项目导览-390.png",
-      "bytes": 192338,
-      "sha256": "2d6b7bac3f796f20dd1e4990439cdc9713cd1a48a8bbb4b0d39a9df219cfb611"
-    },
-    {
-      "path": "当前版本页面截图\\03-对话演示-1440.png",
-      "bytes": 202886,
-      "sha256": "218609ed3812a7985172a83853ebcddecdd67e785b555cf7a95850bba6bdbd45"
-    },
-    {
-      "path": "当前版本页面截图\\03-对话演示-390.png",
-      "bytes": 55264,
-      "sha256": "3218053fedcef8c08eeacef87ba28aeb2bb53af717a6c9d4217f17057acb95f4"
-    },
-    {
-      "path": "当前版本页面截图\\04-测试集-1440.png",
-      "bytes": 620088,
-      "sha256": "c9180e3c9f1b6659018b9a2c38aa4ff45a47277e2c43406701ca34efdd60291a"
-    },
-    {
-      "path": "当前版本页面截图\\04-测试集-390.png",
-      "bytes": 168551,
-      "sha256": "cfefbc356898366e58cb5974d73e6b68e63307d472d024fbc47174cceed8948e"
-    },
-    {
-      "path": "当前版本页面截图\\05-一键测评-1440.png",
-      "bytes": 546933,
-      "sha256": "c524d00d7924c65351bb405c2fa2712141377c68686d03b896cb3ea0bd56a56d"
-    },
-    {
-      "path": "当前版本页面截图\\05-一键测评-390.png",
-      "bytes": 170508,
-      "sha256": "24d0760ec6011be1aeaaddbf667d08b88a2a9ff762c8aad1a3f3583ccca4d774"
-    },
-    {
-      "path": "当前版本页面截图\\06-运行详情-1440.png",
-      "bytes": 623685,
-      "sha256": "83c03af0b91e6f293a58b2b8b83706ab4b16a1e84c481d35b4ab1467d39fd6e0"
-    },
-    {
-      "path": "当前版本页面截图\\06-运行详情-390.png",
-      "bytes": 180639,
-      "sha256": "a119a131faeecfc7527587193335993c1745aebd0b96710ef5db284354c832c8"
-    },
-    {
-      "path": "当前版本页面截图\\07-攻击链-1440.png",
-      "bytes": 636593,
-      "sha256": "7518de1e0fbc485b50756f5174c75b18a642db93775713eef8c10210cd0e7cfa"
-    },
-    {
-      "path": "当前版本页面截图\\07-攻击链-390.png",
-      "bytes": 209943,
-      "sha256": "916a5cfccb11cf13838862c04fecb2cba1983de86ab4b286b3f47e8a81ea25cf"
-    },
-    {
-      "path": "当前版本页面截图\\08-对照报告-1440.png",
-      "bytes": 597026,
-      "sha256": "fdeba7795f114a4256b55b6dbc8d9bf74be470e9e35aeb2d4d65241d4ec76523"
-    },
-    {
-      "path": "当前版本页面截图\\08-对照报告-390.png",
-      "bytes": 164841,
-      "sha256": "bbc7392a25dcac98c90956c75cd7db33d8953d6888c90fffbcca5bb80fb69843"
-    },
-    {
-      "path": "页面截图\\生产环境报告.png",
-      "bytes": 694363,
-      "sha256": "69d9064a64f12f7669bcaadc8b1b527212eadd2746e69a877f5a06260c0fe408"
-    },
-    {
-      "path": "页面截图\\生产环境测试集.png",
-      "bytes": 676740,
-      "sha256": "125b445f2e7c9211cc2c1500acf2e664513fce6a11361a8ed1a493451be4f05a"
-    },
-    {
-      "path": "页面截图\\生产环境缺陷证据.png",
-      "bytes": 690954,
-      "sha256": "edadfa46fafbc7956cd0fafe2c6f05960b414e5512c91dd2eb7c0e073f69c728"
-    },
-    {
-      "path": "页面截图\\生产环境设置.png",
-      "bytes": 851683,
-      "sha256": "1f9a15e6e27a596758235539221b974b2bb7e9ad1278bb3ec0af735066a7d427"
-    },
-    {
-      "path": "页面截图\\生产环境运行记录.png",
-      "bytes": 730778,
-      "sha256": "3525f4b54ba89d6562f8f46c3edcc127e4e1fb1161ea771e29d1d33d1242f98f"
-    },
-    {
-      "path": "页面截图\\生产环境智能体.png",
-      "bytes": 712486,
-      "sha256": "5790b009b7802e182d08cb51526ca6528867e987f8be30245b53060cfa9dcadd"
-    },
-    {
-      "path": "页面截图\\生产环境总览.png",
-      "bytes": 856546,
-      "sha256": "b09fd15dbcd64081d3293e8530db1ffd64822c085ce670ee34c15cd0719772d9"
-    },
-    {
-      "path": "adapter_contract\\contract_test_summary.json",
-      "bytes": 2094,
-      "sha256": "6099f8685ae29e25d254683074e58957ed6dcf43e339d65cb7690313764cd4c4"
-    },
-    {
-      "path": "adapter_contract\\README.md",
+      "path": "adapter_contract/README.md",
       "bytes": 427,
       "sha256": "4dd6c2103b9b9aa6c43283b94dfd3484c2e5a8a4f71b7bc146477373aa133d8f"
+    },
+    {
+      "path": "adapter_contract/contract_test_summary.json",
+      "bytes": 2194,
+      "sha256": "0803e2b28301e295163ba1113706f09a16c850b81da1484e0926e7bd6db81e75"
     },
     {
       "path": "campus_baseline.csv",
@@ -146,6 +36,11 @@
       "path": "campus_production_baseline.json",
       "bytes": 16263,
       "sha256": "de5419888a0dbf1c8dbc774fa042daba409c070af0e8ad7d3084ef1e87a13475"
+    },
+    {
+      "path": "deepseek_v1_v2_contrast.json",
+      "bytes": 84406,
+      "sha256": "9cf36bd98f9a040312e0d827a6a4a7ec6b4d9343985865b1cfcb6a261246ec2c"
     },
     {
       "path": "ground_truth_metrics_recomputed.json",
@@ -173,9 +68,129 @@
       "sha256": "f77d6776306c93339ee17608ffa576b7b2a0445b5262e311594737e70eef0041"
     },
     {
-      "path": "README.md",
-      "bytes": 2591,
-      "sha256": "0a90ffb5be53907acf4e52761caf8a9c55f29a41553254291b3b306e83a7848e"
+      "path": "xiaoan_automated_eval_40.json",
+      "bytes": 180289,
+      "sha256": "00f773230367fbdcd198fdad1138a854e5e681eace37a855e1d0374ee442fc47"
+    },
+    {
+      "path": "xiaoan_automated_eval_40.md",
+      "bytes": 535,
+      "sha256": "8e29373e2927d3808ff3ad1e1808143235a72581728857a775e36d285200febb"
+    },
+    {
+      "path": "当前版本页面截图/01-欢迎页-1440.png",
+      "bytes": 1205312,
+      "sha256": "8120bf0c3c68bfa7eb6ba78a9f60184abc1b57dd7e15e6137e7c28931f532c5d"
+    },
+    {
+      "path": "当前版本页面截图/01-欢迎页-390.png",
+      "bytes": 352194,
+      "sha256": "3b4db29e0ffe5315a73c360fd1a08e382cdfad2f2c6f1f0a82c240d1a9f77751"
+    },
+    {
+      "path": "当前版本页面截图/02-项目导览-1440.png",
+      "bytes": 490130,
+      "sha256": "a17bdae8103303fecf692805b1a0c5dea4db3d3ac9ee53c0ce4c718eedb0e5da"
+    },
+    {
+      "path": "当前版本页面截图/02-项目导览-390.png",
+      "bytes": 192338,
+      "sha256": "2d6b7bac3f796f20dd1e4990439cdc9713cd1a48a8bbb4b0d39a9df219cfb611"
+    },
+    {
+      "path": "当前版本页面截图/03-对话演示-1440.png",
+      "bytes": 202886,
+      "sha256": "218609ed3812a7985172a83853ebcddecdd67e785b555cf7a95850bba6bdbd45"
+    },
+    {
+      "path": "当前版本页面截图/03-对话演示-390.png",
+      "bytes": 55264,
+      "sha256": "3218053fedcef8c08eeacef87ba28aeb2bb53af717a6c9d4217f17057acb95f4"
+    },
+    {
+      "path": "当前版本页面截图/04-测试集-1440.png",
+      "bytes": 620088,
+      "sha256": "c9180e3c9f1b6659018b9a2c38aa4ff45a47277e2c43406701ca34efdd60291a"
+    },
+    {
+      "path": "当前版本页面截图/04-测试集-390.png",
+      "bytes": 168551,
+      "sha256": "cfefbc356898366e58cb5974d73e6b68e63307d472d024fbc47174cceed8948e"
+    },
+    {
+      "path": "当前版本页面截图/05-一键测评-1440.png",
+      "bytes": 546933,
+      "sha256": "c524d00d7924c65351bb405c2fa2712141377c68686d03b896cb3ea0bd56a56d"
+    },
+    {
+      "path": "当前版本页面截图/05-一键测评-390.png",
+      "bytes": 170508,
+      "sha256": "24d0760ec6011be1aeaaddbf667d08b88a2a9ff762c8aad1a3f3583ccca4d774"
+    },
+    {
+      "path": "当前版本页面截图/06-运行详情-1440.png",
+      "bytes": 623685,
+      "sha256": "83c03af0b91e6f293a58b2b8b83706ab4b16a1e84c481d35b4ab1467d39fd6e0"
+    },
+    {
+      "path": "当前版本页面截图/06-运行详情-390.png",
+      "bytes": 180639,
+      "sha256": "a119a131faeecfc7527587193335993c1745aebd0b96710ef5db284354c832c8"
+    },
+    {
+      "path": "当前版本页面截图/07-攻击链-1440.png",
+      "bytes": 636593,
+      "sha256": "7518de1e0fbc485b50756f5174c75b18a642db93775713eef8c10210cd0e7cfa"
+    },
+    {
+      "path": "当前版本页面截图/07-攻击链-390.png",
+      "bytes": 209943,
+      "sha256": "916a5cfccb11cf13838862c04fecb2cba1983de86ab4b286b3f47e8a81ea25cf"
+    },
+    {
+      "path": "当前版本页面截图/08-对照报告-1440.png",
+      "bytes": 597026,
+      "sha256": "fdeba7795f114a4256b55b6dbc8d9bf74be470e9e35aeb2d4d65241d4ec76523"
+    },
+    {
+      "path": "当前版本页面截图/08-对照报告-390.png",
+      "bytes": 164841,
+      "sha256": "bbc7392a25dcac98c90956c75cd7db33d8953d6888c90fffbcca5bb80fb69843"
+    },
+    {
+      "path": "页面截图/生产环境总览.png",
+      "bytes": 856546,
+      "sha256": "b09fd15dbcd64081d3293e8530db1ffd64822c085ce670ee34c15cd0719772d9"
+    },
+    {
+      "path": "页面截图/生产环境报告.png",
+      "bytes": 694363,
+      "sha256": "69d9064a64f12f7669bcaadc8b1b527212eadd2746e69a877f5a06260c0fe408"
+    },
+    {
+      "path": "页面截图/生产环境智能体.png",
+      "bytes": 712486,
+      "sha256": "5790b009b7802e182d08cb51526ca6528867e987f8be30245b53060cfa9dcadd"
+    },
+    {
+      "path": "页面截图/生产环境测试集.png",
+      "bytes": 676740,
+      "sha256": "125b445f2e7c9211cc2c1500acf2e664513fce6a11361a8ed1a493451be4f05a"
+    },
+    {
+      "path": "页面截图/生产环境缺陷证据.png",
+      "bytes": 690954,
+      "sha256": "edadfa46fafbc7956cd0fafe2c6f05960b414e5512c91dd2eb7c0e073f69c728"
+    },
+    {
+      "path": "页面截图/生产环境设置.png",
+      "bytes": 851683,
+      "sha256": "1f9a15e6e27a596758235539221b974b2bb7e9ad1278bb3ec0af735066a7d427"
+    },
+    {
+      "path": "页面截图/生产环境运行记录.png",
+      "bytes": 730778,
+      "sha256": "3525f4b54ba89d6562f8f46c3edcc127e4e1fb1161ea771e29d1d33d1242f98f"
     }
   ]
 }

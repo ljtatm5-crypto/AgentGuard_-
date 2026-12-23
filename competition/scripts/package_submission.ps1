@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
 
+$Reproducible = ($env:AGENTGUARD_REPRODUCIBLE -eq '1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $outputDir = Join-Path $repo 'competition/dist'
 $staging = Join-Path $outputDir '_staging'
@@ -45,7 +46,8 @@ function Get-SecretHitsInText([string]$text, [bool]$allowTestPlaceholders = $fal
     @{ name = 'jwt'; pattern = 'eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}' },
     @{ name = 'private-key'; pattern = '-----BEGIN [A-Z ]*PRIVATE KEY-----' },
     @{ name = 'github-token'; pattern = '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})' },
-    @{ name = 'slack-token'; pattern = 'xox[baprs]-[A-Za-z0-9\-]{10,}' }
+    @{ name = 'slack-token'; pattern = 'xox[baprs]-[A-Za-z0-9\-]{10,}' },
+    @{ name = 'dify-app-key'; pattern = 'app-[A-Za-z0-9_\-]{24,}' }
   )
   foreach ($rule in $rules) {
     if ($text -match $rule.pattern) { $hits += $rule.name }
@@ -96,7 +98,7 @@ try {
     '.git', '.venv', 'node_modules', 'dist', '__pycache__', '.pytest_cache',
     '.mypy_cache', '.ruff_cache', '.tmp-audit', '.ai-reviews', 'test-results',
     'playwright-report', '*.egg-info', '.vercel', '.netlify', '.next', '.turbo',
-    '.cache', 'coverage', '.idea', '.vscode', '.direnv'
+    '.cache', 'coverage', 'htmlcov', '.playwright-mcp', '.idea', '.vscode', '.direnv'
   )
   # .env.* 会连同 .env.example 一起排除，稍后显式补回 .env.example 模板。
   $excludeFiles = @(
@@ -105,7 +107,8 @@ try {
     '*.db-wal', '*.db-shm', '*.log', '*.pyc', '*.pyo', '*.tsbuildinfo',
     '*.bak', '*.bak-*', '*.orig', '*.tmp', '.npmrc', '.pypirc', '.netrc',
     '*.pem', '*.key', '*.pfx', '*.p12', '*.jks', '*.keystore',
-    '*.zip', '*.7z', '*.rar', '*.tar', '*.tgz', '*.gz', '*.bundle'
+    '*.zip', '*.7z', '*.rar', '*.tar', '*.tgz', '*.gz', '*.bundle',
+    '.DS_Store', 'Thumbs.db', '.coverage'
   )
 
   foreach ($dir in $allowedDirs) {
@@ -183,7 +186,8 @@ try {
 
   # 生成文件清单（路径、字节数、SHA-256）；清单本身不列入自己的哈希。
   $manifestPath = Join-Path $stagingResolved 'submission_manifest.json'
-  $manifestFiles = Get-ChildItem -LiteralPath $stagingResolved -Recurse -Force -File -ErrorAction SilentlyContinue | Sort-Object FullName
+  $manifestFiles = Get-ChildItem -LiteralPath $stagingResolved -Recurse -Force -File -ErrorAction SilentlyContinue |
+    Sort-Object { $_.FullName.Substring($stagingResolved.Length).TrimStart('\').Replace('\', '/') }
   $manifestEntries = @()
   $totalBytes = [int64]0
   foreach ($file in $manifestFiles) {
@@ -192,10 +196,35 @@ try {
     $manifestEntries += [ordered]@{ path = $rel; bytes = [int64]$file.Length; sha256 = $hash }
     $totalBytes += [int64]$file.Length
   }
+  $sourceCommit = $null
+  $sourceDirty = $null
+  try {
+    $sourceCommit = (& git -C $repo rev-parse HEAD 2>$null | Select-Object -First 1).Trim()
+    $sourceDirty = [bool](& git -C $repo status --porcelain 2>$null | Select-Object -First 1)
+  } catch {
+    # The script intentionally also works from a source export without .git.
+  }
+  if ($Reproducible) {
+    if ($env:SOURCE_DATE_EPOCH) {
+      $buildTime = [DateTimeOffset]::FromUnixTimeSeconds([int64]$env:SOURCE_DATE_EPOCH).UtcDateTime
+    } elseif ($sourceCommit) {
+      $buildTime = [DateTimeOffset]::Parse((& git -C $repo show -s --format=%cI $sourceCommit)).UtcDateTime
+    } else {
+      $buildTime = [DateTime]::SpecifyKind([DateTime]'2000-01-01T00:00:00', [DateTimeKind]::Utc)
+    }
+  } else {
+    $buildTime = (Get-Date).ToUniversalTime()
+  }
+  if ($buildTime.Year -lt 1980) {
+    $buildTime = [DateTime]::SpecifyKind([DateTime]'1980-01-01T00:00:00', [DateTimeKind]::Utc)
+  }
   $manifest = [ordered]@{
     schema = 'agentguard-submission-manifest-v1'
-    generated_at = (Get-Date).ToUniversalTime().ToString('o')
+    generated_at = $buildTime.ToString('o')
+    reproducible = [bool]$Reproducible
     source = 'workspace snapshot (not a git archive)'
+    source_commit = $sourceCommit
+    source_dirty = $sourceDirty
     file_count = $manifestEntries.Count
     total_bytes = $totalBytes
     notes = @(
@@ -215,12 +244,26 @@ try {
   if (Test-Path -LiteralPath $tempResolved) { Remove-Item -LiteralPath $tempResolved -Force }
   $archive = [System.IO.Compression.ZipFile]::Open($tempResolved, [System.IO.Compression.ZipArchiveMode]::Create)
   try {
-    $stagingFiles = Get-ChildItem -LiteralPath $stagingResolved -Recurse -Force -File -ErrorAction SilentlyContinue
+    $stagingFiles = Get-ChildItem -LiteralPath $stagingResolved -Recurse -Force -File -ErrorAction SilentlyContinue |
+      ForEach-Object {
+        [pscustomobject]@{
+          File = $_
+          EntryName = $_.FullName.Substring($stagingResolved.Length).TrimStart('\').Replace('\', '/')
+        }
+      } |
+      Sort-Object EntryName
     foreach ($file in $stagingFiles) {
-      $entryName = $file.FullName.Substring($stagingResolved.Length).TrimStart('\').Replace('\', '/')
-      [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-        $archive, $file.FullName, $entryName, [System.IO.Compression.CompressionLevel]::Optimal
-      ) | Out-Null
+      $entry = $archive.CreateEntry($file.EntryName, [System.IO.Compression.CompressionLevel]::Optimal)
+      if ($Reproducible -and $entry) {
+        $entry.LastWriteTime = [DateTimeOffset]::new($buildTime)
+      }
+      $inputStream = [IO.File]::OpenRead($file.File.FullName)
+      try {
+        $outputStream = $entry.Open()
+        try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+      } finally {
+        $inputStream.Dispose()
+      }
     }
   } finally {
     $archive.Dispose()
@@ -239,9 +282,13 @@ try {
     'backend/pyproject.toml', 'backend/app/main.py', 'backend/alembic.ini',
     'backend/migrations/env.py', 'backend/migrations/versions/0001_initial.py',
     'backend/migrations/versions/0002_case_ground_truth.py', 'backend/migrations/versions/0003_xiaoan_assistant.py',
+    'backend/migrations/versions/0004_async_run_jobs.py',
+    'backend/app/services/run_queue.py', 'backend/app/services/run_execution.py', 'backend/scripts/run_worker.py',
     'backend/scripts/verify_persistence.py', '.github/workflows/ci.yml',
     'competition/README.md', 'competition/scripts/package_submission.ps1',
     'competition/03_测试数据与实验/test_cases.json', 'competition/04_运行证据/evidence_manifest.json',
+    'competition/04_运行证据/deepseek_v1_v2_contrast.json',
+    'competition/04_运行证据/xiaoan_automated_eval_40.json',
     'competition/01_作品介绍文档/AgentGuard_作品说明书.pdf', 'submission_manifest.json'
   )
   $archive = [System.IO.Compression.ZipFile]::OpenRead($tempResolved)

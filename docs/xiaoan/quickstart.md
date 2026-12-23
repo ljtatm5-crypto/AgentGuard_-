@@ -16,6 +16,10 @@ Dify / FastGPT 通过后端授权接口接入，具体步骤见 Dify / FastGPT �
 
 进入“一键测评”选择被测对象、测试集和版本，启动对照测试。在运行详情中通过事件时间线阅读输入、检索、工具调用、策略判定及最终回答。不同适配器能观测到的事件可能不同；“不可观测”不代表未发生。
 
+## 异步任务队列
+
+默认同步执行受 `AGENTGUARD_MAX_CASES_PER_RUN` 限制。需要后台执行时，可设置 `AGENTGUARD_ASYNC_RUNS=true`，或在单次创建运行时传 `async_mode=true`；任务先写入 `run_jobs` 队列，返回 `pending` 状态。Worker 通过 `backend/scripts/run_worker.py` 消费数据库队列，或由外部使用 `AGENTGUARD_WORKER_TOKEN` 调用 `POST /api/v2/run-jobs/process`。可通过 `GET /api/v2/run-jobs/{task_id}` 查看队列状态。任务支持租约续期、失败重试、失租保护和重试耗尽后的人工复核兜底。
+
 ## 如何修复与回归
 
 打开“攻击链”优先核对实际事件和判定来源，区分已观测节点与推断关系。修改被测 Agent 后，使用同一套经过审核的测试用例重新执行对照，并在“对照报告”查看修复前后差异与新增回归。

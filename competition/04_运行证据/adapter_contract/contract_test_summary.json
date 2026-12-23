@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-11-11",
+  "generated_at": "2026-12-23",
   "evidence_kind": "adapter_contract",
   "evidence_level": "contract_only",
   "model_experiment": false,
   "full_backend_suite": {
-    "collected": 138,
+    "collected": 187,
     "status": "PASS",
-    "command": "cd backend && .\\.venv\\Scripts\\python.exe -m pytest -q"
+    "command": "cd backend && uv run pytest -q"
   },
   "adapter_contract": {
     "command": "cd backend && .\\.venv\\Scripts\\python.exe -m pytest tests/test_multi_platform_adapters.py -q",
@@ -35,16 +35,17 @@
     "dify": {
       "status": "BLOCKED",
       "run_id": null,
-      "reason": "Docker unavailable; no authorized target, model or API key"
+      "reason": "Docker available, but no authorized target, appId, model or API key is configured"
     },
     "fastgpt": {
       "status": "BLOCKED",
       "run_id": null,
-      "reason": "Docker unavailable; no authorized target, model, embedding or API key"
+      "reason": "Docker available, but no authorized target, appId, model, embedding or API key is configured"
     }
   },
   "blockers": [
-    "Docker command unavailable in the execution environment",
+    "No authorized Dify/FastGPT target instance or appId is configured",
+    "No target model / embedding service credentials are configured",
     "AGENTGUARD_DIFY_KEY is not configured",
     "AGENTGUARD_FASTGPT_KEY or selected credential_env is not configured"
   ],
@@ -59,11 +60,11 @@
     "build": "PASS",
     "check_mock": "PASS",
     "smoke": {
-      "passed": 58,
-      "skipped": 1
+      "passed": 23,
+      "skipped": 0
     },
     "api_e2e": {
-      "passed": 1
+      "passed": 2
     }
   }
 }

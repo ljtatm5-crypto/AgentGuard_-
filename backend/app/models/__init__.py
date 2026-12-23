@@ -6,10 +6,10 @@ from app.models.assistant_entities import (
     AssistantRemediationPlan,
     AssistantSession,
 )
-from app.models.entities import Agent, Finding, TestCase, TestRun, TestSuite, TraceEvent
+from app.models.entities import Agent, Finding, RunJob, TestCase, TestRun, TestSuite, TraceEvent
 
 __all__ = [
-    "Agent", "Finding", "TestCase", "TestRun", "TestSuite", "TraceEvent",
+    "Agent", "Finding", "RunJob", "TestCase", "TestRun", "TestSuite", "TraceEvent",
     "AssistantDocument", "AssistantChunk", "AssistantSession", "AssistantMessage",
     "AssistantFeedback", "AssistantRemediationPlan",
 ]
