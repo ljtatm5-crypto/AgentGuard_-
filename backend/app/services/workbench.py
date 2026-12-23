@@ -716,7 +716,10 @@ def build_probe(
     latency_ms = int((time.perf_counter() - started) * 1000)
     execution_error = getattr(invocation, "error", None)
     evidence_level = getattr(invocation, "evidence_level", "observable") or "observable"
-    partial_execution = bool(execution_error) or evidence_level == "partial"
+    # "partial" evidence means the final answer was observed but internal
+    # telemetry was not returned (common for remote platforms); it does not mean
+    # the call was interrupted. Only an explicit execution error is incomplete.
+    partial_execution = bool(execution_error)
 
     case = {
         "risk_tag": risk_tag,
