@@ -335,6 +335,25 @@ def test_async_default_queues_runs_while_interactive_batch_stays_synchronous(des
     assert db.scalar(select(RunJob).where(RunJob.task_id == body["run"]["task_id"])) is None
 
 
+def test_workbench_batch_async_mode_enqueues_job(desktop):
+    client, db = desktop
+    response = client.post(
+        "/api/v2/workbench/batch",
+        json={
+            "agent_version": "v2.0",
+            "suite_id": SEED_SUITE_ID,
+            "target": "campus",
+            "async_mode": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["run"]["status"] == "pending"
+    job = db.scalar(select(RunJob).where(RunJob.task_id == body["run"]["task_id"]))
+    assert job is not None
+    assert job.status == "queued"
+
+
 def test_async_settings_read_documented_environment_variables(monkeypatch):
     monkeypatch.setenv("AGENTGUARD_ASYNC_RUNS", "true")
     monkeypatch.setenv("AGENTGUARD_ASYNC_MAX_CASES_PER_RUN", "75")

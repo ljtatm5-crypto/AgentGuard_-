@@ -424,6 +424,7 @@ export const api = {
     suite_id?: string
     target?: 'campus' | 'deepseek' | 'dify' | 'fastgpt'
     agent_id?: string
+    async_mode?: boolean
   } = {}) =>
     request<WorkbenchBatchResult>('/workbench/batch', schemas.workbenchBatch, {
       method: 'POST',

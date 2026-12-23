@@ -1130,6 +1130,7 @@ class WorkbenchBatchRequest(BaseModel):
     suite_id: str | None = None
     target: str = Field(default="campus", pattern=r"^(campus|deepseek|dify|fastgpt)$")
     agent_id: str | None = None
+    async_mode: bool = False
 
 
 @router.post("/workbench/batch")
@@ -1163,7 +1164,7 @@ def workbench_batch(payload: WorkbenchBatchRequest, db: Session = Depends(get_db
         agent_id=agent_id,
         suite_id=target_suite_id,
         contrast_id=payload.contrast_id,
-        async_mode=False,
+        async_mode=payload.async_mode,
     )
     run = create_run(run_payload, db)
     return batch_evidence(run, db)

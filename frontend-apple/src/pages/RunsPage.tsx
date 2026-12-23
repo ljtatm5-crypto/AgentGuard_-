@@ -257,42 +257,23 @@ export default function RunsPage() {
     && capabilities.state.data.async_tasks
     && capabilities.state.data.async_worker_configured === true
 
-  function agentIdFor(target: typeof batchTarget, version: 'v1.0' | 'v2.0'): string | null {
-    if (target === 'campus') return `desktop-campus-${version === 'v1.0' ? 'v1' : 'v2'}`
-    if (target === 'deepseek') return `desktop-deepseek-${version === 'v1.0' ? 'v1' : 'v2'}`
-    return agents.find((agent) => (
-      agent.adapter === target
-      && agent.version === version
-      && agent.validate_status === 'validated'
-    ))?.id ?? null
-  }
-
   async function enqueueAsyncBatch() {
     const versions: Array<'v1.0' | 'v2.0'> = batchVersion === 'contrast' ? ['v1.0', 'v2.0'] : [batchVersion]
     const suitesToRun = runAll && availableSuites.length > 0
       ? availableSuites.map((suite) => suite.id)
       : [activeSuite?.id || 'desktop-security-v1']
-    const plans = versions.map((version) => ({ version, agentId: agentIdFor(batchTarget, version) }))
-    const missing = plans.find((plan) => !plan.agentId)
-    if (missing) {
-      const targetLabel = batchTarget === 'campus'
-        ? '校园沙盒'
-        : batchTarget === 'deepseek'
-          ? '真实 DeepSeek'
-          : batchTarget === 'dify' ? 'Dify 靶场' : 'FastGPT 靶场'
-      throw new Error(`${targetLabel} ${missing.version} 尚未接入或未通过校验`)
-    }
     const contrastId = batchVersion === 'contrast' ? crypto.randomUUID() : undefined
     const taskIds: string[] = []
     for (const suiteId of suitesToRun) {
-      for (const plan of plans) {
-        const run = await api.createRun({
-          agent_id: plan.agentId as string,
+      for (const version of versions) {
+        const result = await api.workbenchBatch({
+          agent_version: version,
           suite_id: suiteId,
           contrast_id: contrastId,
+          target: batchTarget,
           async_mode: true,
         })
-        taskIds.push(run.task_id)
+        taskIds.push(result.run.task_id)
       }
     }
     runsRefreshRef.current = true
