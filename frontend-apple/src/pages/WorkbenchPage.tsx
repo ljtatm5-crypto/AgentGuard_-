@@ -796,15 +796,6 @@ export default function WorkbenchPage() {
       setConnectError('FastGPT 接入必须填写有效的 appId。')
       return
     }
-    const existingAgent = agents.find((agent) => agent.adapter === platform && agent.version === version && agent.validate_status === 'validated')
-    if (existingAgent) {
-      setConnectOpen(false)
-      setConnectError('')
-      if (target !== platform) switchTarget(platform)
-      setAgentVersion(version)
-      setProbeTarget(platform)
-      return
-    }
     setConnectBusy(true)
     setConnectError('')
     try {
@@ -827,7 +818,9 @@ export default function WorkbenchPage() {
         app_id: platform === 'fastgpt' ? appId : undefined,
         authorized_scope: { external_target_allowed: false },
       })
-      setAgents((prev) => [...prev.filter((agent) => agent.id !== created.id), created])
+      // Put the newly connected target first so subsequent probes use the
+      // exact agent the operator just authorized instead of an earlier one.
+      setAgents((prev) => [created, ...prev.filter((agent) => agent.id !== created.id)])
       setSessions((prev) => ({ ...prev, [platform]: emptySession(version) }))
       setTarget(platform)
       setProbeTarget(platform)
