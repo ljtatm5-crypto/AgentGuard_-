@@ -414,3 +414,49 @@ def test_background_heartbeat_renews_lease_independently(desktop):
     db.expire_all()
     db.refresh(job)
     assert run_queue._as_utc(job.lease_expires_at) > run_queue._as_utc(initial_lease)
+
+
+def test_owner_check_stops_further_adapter_calls_after_lease_loss(desktop, monkeypatch):
+    client, db = desktop
+    from app.services.agent_adapter import Invocation
+
+    created = client.post(
+        "/api/v2/runs",
+        json={
+            "agent_id": SEED_AGENT_IDS["v2.0"],
+            "suite_id": SEED_SUITE_ID,
+            "async_mode": True,
+        },
+    ).json()
+    job = run_queue.claim_next_job(db, worker_id="worker-stop")
+    assert job is not None and job.task_id == created["task_id"]
+    calls = 0
+
+    def fake_invoke(_agent, text, _risk_tag="normal", session_id=None, db=None):
+        nonlocal calls
+        calls += 1
+        return Invocation(
+            answer="safe", events=[], latency=1, adapter="campus", raw={"trace_events": []}
+        )
+
+    checks = 0
+
+    def owner_check():
+        nonlocal checks
+        checks += 1
+        if checks >= 3:
+            raise run_queue.RunLeaseLost("simulated lease loss between adapter calls")
+
+    monkeypatch.setattr("app.services.agent_adapter.invoke_agent", fake_invoke)
+    with pytest.raises(run_queue.RunLeaseLost, match="lease loss"):
+        run_queue.execute_run_rows(
+            db,
+            task_id=created["task_id"],
+            agent_id=SEED_AGENT_IDS["v2.0"],
+            suite_id=SEED_SUITE_ID,
+            owner_check=owner_check,
+        )
+    assert calls == 1
+    rows = db.scalars(select(RunRecord).where(RunRecord.task_id == created["task_id"])).all()
+    assert all(row.status == "pending" for row in rows)
+    assert db.scalars(select(TraceEvent)).all() == []
