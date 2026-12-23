@@ -1,10 +1,11 @@
 """Durable async run queue tests: enqueue, worker execution, retries, leases and auth."""
 from datetime import datetime, timedelta, timezone
+import time
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -271,3 +272,145 @@ def test_run_jobs_schema_bootstrap_is_additive_and_idempotent():
         run_queue.ensure_run_jobs_table(db)
         assert "run_jobs" in __import__("sqlalchemy").inspect(engine).get_table_names()
         assert "agents" not in __import__("sqlalchemy").inspect(engine).get_table_names()
+
+
+def test_expired_recovery_does_not_clobber_renewed_or_reclaimed_lease(desktop):
+    _, db = desktop
+    job = run_queue.enqueue_run_job(
+        db,
+        task_id="recovery-race-task",
+        agent_id=SEED_AGENT_IDS["v2.0"],
+        suite_id=SEED_SUITE_ID,
+    )
+    job.status = "running"
+    job.attempts = 1
+    job.max_attempts = 3
+    job.worker_id = "worker-a"
+    job.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.commit()
+    observed = (job.id, job.attempts, job.worker_id)
+    observed_at = datetime.now(timezone.utc)
+
+    # Another beat renewed the lease after the scanner read the expired row.
+    renewed_until = datetime.now(timezone.utc) + timedelta(minutes=5)
+    job.lease_expires_at = renewed_until
+    db.commit()
+    assert run_queue._recover_expired_job(
+        db,
+        job_id=observed[0],
+        attempts=observed[1],
+        max_attempts=3,
+        worker_id=observed[2],
+        now=observed_at,
+    ) == "skipped"
+    db.refresh(job)
+    assert job.status == "running"
+    assert job.worker_id == "worker-a"
+
+    # A new worker reclaimed the row; a stale scanner must not requeue it.
+    job.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    job.worker_id = "worker-b"
+    job.attempts = 2
+    db.commit()
+    assert run_queue._recover_expired_job(
+        db,
+        job_id=observed[0],
+        attempts=observed[1],
+        max_attempts=3,
+        worker_id=observed[2],
+        now=observed_at,
+    ) == "skipped"
+    db.refresh(job)
+    assert job.worker_id == "worker-b"
+    assert job.attempts == 2
+
+    # Exhausted attempts are also conditional: a renewed lease must survive.
+    job.attempts = job.max_attempts
+    job.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.commit()
+    exhausted_observed = (job.id, job.attempts, job.worker_id)
+    job.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    db.commit()
+    assert run_queue._recover_expired_job(
+        db,
+        job_id=exhausted_observed[0],
+        attempts=exhausted_observed[1],
+        max_attempts=job.max_attempts,
+        worker_id=exhausted_observed[2],
+        now=observed_at,
+    ) == "skipped"
+    db.refresh(job)
+    assert job.status == "running"
+
+
+def test_fenced_commit_rolls_back_evidence_when_ownership_is_lost(desktop):
+    client, db = desktop
+    created = client.post(
+        "/api/v2/runs",
+        json={
+            "agent_id": SEED_AGENT_IDS["v2.0"],
+            "suite_id": SEED_SUITE_ID,
+            "async_mode": True,
+        },
+    ).json()
+    job = run_queue.claim_next_job(db, worker_id="worker-a")
+    assert job is not None and job.task_id == created["task_id"]
+    original_owner = job.worker_id
+
+    def losing_fence():
+        db.execute(update(RunJob).where(RunJob.id == job.id).values(worker_id="worker-b"))
+        if not run_queue._renew_lease(
+            db,
+            job_id=job.id,
+            worker_id=original_owner,
+            lease_seconds=60,
+            commit=False,
+        ):
+            raise RuntimeError("run job lease lost to another worker")
+
+    with pytest.raises(RuntimeError, match="lease lost"):
+        run_queue.execute_run_rows(
+            db,
+            task_id=created["task_id"],
+            agent_id=SEED_AGENT_IDS["v2.0"],
+            suite_id=SEED_SUITE_ID,
+            fence=losing_fence,
+        )
+    db.refresh(job)
+    assert job.worker_id == original_owner
+    rows = db.scalars(select(RunRecord).where(RunRecord.task_id == created["task_id"])).all()
+    assert all(row.status == "pending" for row in rows)
+    assert db.scalars(select(TraceEvent)).all() == []
+
+
+def test_background_heartbeat_renews_lease_independently(desktop):
+    _, db = desktop
+    job = run_queue.enqueue_run_job(
+        db,
+        task_id="heartbeat-task",
+        agent_id=SEED_AGENT_IDS["v2.0"],
+        suite_id=SEED_SUITE_ID,
+    )
+    job.status = "running"
+    job.attempts = 1
+    job.worker_id = "worker-heartbeat"
+    initial_lease = datetime.now(timezone.utc) + timedelta(seconds=30)
+    job.lease_expires_at = initial_lease
+    db.commit()
+
+    stop, lost, thread = run_queue._start_lease_heartbeat(
+        db.get_bind(),
+        job_id=job.id,
+        worker_id="worker-heartbeat",
+        lease_seconds=60,
+        interval_seconds=0.05,
+    )
+    try:
+        time.sleep(0.2)
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+    assert not lost.is_set()
+    db.expire_all()
+    db.refresh(job)
+    assert run_queue._as_utc(job.lease_expires_at) > run_queue._as_utc(initial_lease)

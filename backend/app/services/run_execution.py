@@ -131,7 +131,7 @@ def execute_run_rows(
     agent_id: str,
     suite_id: str,
     contrast_id: str | None = None,
-    heartbeat: Callable[[], None] | None = None,
+    fence: Callable[[], None] | None = None,
 ) -> list[TestRun]:
     """Execute all unfinished rows of a task. Safe to resume after a crash."""
     asset = db.get(Agent, agent_id)
@@ -154,6 +154,8 @@ def execute_run_rows(
                     db, run, asset, suite, {}, fingerprint,
                     RuntimeError("missing frozen case snapshot"), contrast_id=contrast_id,
                 )
+                if fence is not None:
+                    fence()
                 db.commit()
                 continue
             case = SimpleNamespace(**snapshot)
@@ -168,6 +170,8 @@ def execute_run_rows(
             run.status = "running"
             if asset.adapter == "deepseek":
                 # Publish progress without keeping a write transaction open during inference.
+                if fence is not None:
+                    fence()
                 db.commit()
             session_id = f"{task_id}:{run.case_id}"
             started = datetime.now(timezone.utc)
@@ -237,12 +241,12 @@ def execute_run_rows(
             if index % batch_size == 0:
                 # Persist completed cases incrementally so a later timeout or
                 # process failure cannot erase already-finished evidence.
+                if fence is not None:
+                    fence()
                 db.commit()
-                if heartbeat is not None:
-                    heartbeat()
+        if fence is not None:
+            fence()
         db.commit()
-        if heartbeat is not None:
-            heartbeat()
     except Exception:
         db.rollback()
         raise

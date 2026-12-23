@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-23T12:36:21.423Z",
+  "generated_at": "2026-12-23T12:43:45.677Z",
   "root": "competition/04_运行证据",
   "files": [
     {
@@ -15,7 +15,7 @@
     {
       "path": "adapter_contract/contract_test_summary.json",
       "bytes": 2194,
-      "sha256": "0803e2b28301e295163ba1113706f09a16c850b81da1484e0926e7bd6db81e75"
+      "sha256": "660b2d11e246bc9f9081cc438f3cfcae09744fbc6260dfc1bc324616342fb83c"
     },
     {
       "path": "campus_baseline.csv",
