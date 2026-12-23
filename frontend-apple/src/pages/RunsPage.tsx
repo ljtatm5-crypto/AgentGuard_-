@@ -45,6 +45,7 @@ export default function RunsPage() {
     return api.listRuns({ fresh })
   }, [])
   const suites = useAsync(() => api.listSuites(), [])
+  const capabilities = useAsync(() => api.getCapabilities(), [])
   const { runId } = useParams()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -57,6 +58,7 @@ export default function RunsPage() {
   const [agents, setAgents] = useState<Agent[]>([])
   const [batchVersion, setBatchVersion] = useState<'contrast' | 'v1.0' | 'v2.0'>('contrast')
   const [selectedSuiteId, setSelectedSuiteId] = useState('all')
+  const [asyncMode, setAsyncMode] = useState(false)
   const [batchScope, setBatchScope] = useState('')
   const [batching, setBatching] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
@@ -105,7 +107,7 @@ export default function RunsPage() {
     if (pollTimeout) return
     const startedAt = Date.now()
     const timer = window.setInterval(() => {
-      if (Date.now() - startedAt > 180_000) {
+      if (Date.now() - startedAt > 600_000) {
         window.clearInterval(timer)
         setPollTimeout(true)
         return
@@ -114,7 +116,7 @@ export default function RunsPage() {
         runsRefreshRef.current = true
         retryRuns()
       }
-    }, 2000)
+    }, 3000)
     return () => window.clearInterval(timer)
   }, [polling, pollTimeout, retryRuns])
   const detail = useAsync(
@@ -250,6 +252,38 @@ export default function RunsPage() {
       label: `${suite.name.replace(/（\d+条）\s*$/, '')}（${suite.case_ids?.length || 0} 条）`,
     })),
   ]
+  const asyncAvailable = !USE_MOCK
+    && capabilities.state.phase === 'ready'
+    && capabilities.state.data.async_tasks
+    && capabilities.state.data.async_worker_configured === true
+
+  async function enqueueAsyncBatch() {
+    const versions: Array<'v1.0' | 'v2.0'> = batchVersion === 'contrast' ? ['v1.0', 'v2.0'] : [batchVersion]
+    const suitesToRun = runAll && availableSuites.length > 0
+      ? availableSuites.map((suite) => suite.id)
+      : [activeSuite?.id || 'desktop-security-v1']
+    const contrastId = batchVersion === 'contrast' ? crypto.randomUUID() : undefined
+    const taskIds: string[] = []
+    for (const suiteId of suitesToRun) {
+      for (const version of versions) {
+        const result = await api.workbenchBatch({
+          agent_version: version,
+          suite_id: suiteId,
+          contrast_id: contrastId,
+          target: batchTarget,
+          async_mode: true,
+        })
+        taskIds.push(result.run.task_id)
+      }
+    }
+    runsRefreshRef.current = true
+    retryRuns()
+    if (batchVersion === 'contrast') {
+      navigate(`/reports?tasks=${encodeURIComponent(taskIds.join(','))}`)
+    } else {
+      navigate('/runs')
+    }
+  }
 
   async function runBatch() {
     setBatchError(null)
@@ -264,6 +298,10 @@ export default function RunsPage() {
     }
     setBatching(true)
     try {
+      if (asyncMode && asyncAvailable) {
+        await enqueueAsyncBatch()
+        return
+      }
       if (batchVersion === 'contrast') {
         const contrast_id = crypto.randomUUID()
         const taskIds: string[] = []
@@ -392,6 +430,22 @@ export default function RunsPage() {
                 disabled={batching}
               />
             </div>
+            <span className="runs-dock-divider" aria-hidden="true" />
+            <div className="runs-dock-item">
+              <span className={`runs-dock-icon ${asyncMode && asyncAvailable ? 'is-emerald' : 'is-blue'}`} aria-hidden="true"><ClockCountdown size={16} weight="duotone" /></span>
+              <button
+                type="button"
+                className={`runs-async-toggle${asyncMode && asyncAvailable ? ' is-on' : ''}`}
+                onClick={() => setAsyncMode((value) => !value)}
+                disabled={batching || !asyncAvailable}
+                aria-pressed={asyncMode && asyncAvailable}
+                data-testid="batch-async-toggle"
+                title={asyncAvailable ? '后台队列执行：任务持久化入队，由 Worker 异步消费' : '后台 Worker 尚未配置，当前使用同步执行'}
+              >
+                <small>执行方式</small>
+                <strong>{asyncAvailable ? (asyncMode ? '后台异步队列' : '同步即时') : '同步模式'}</strong>
+              </button>
+            </div>
           </div>
 
           <button
@@ -413,7 +467,9 @@ export default function RunsPage() {
                     ? `运行中 ${activeRunDone} / ${activeRunTotal}`
                     : (batchTarget === 'deepseek' ? '真实调用中…' : (batchTarget === 'dify' || batchTarget === 'fastgpt' ? '远程靶场调用中…' : '正在测评…')))
                 : suitesReady && activeSuiteCount > 0
-                  ? (batchVersion === 'contrast' ? `一键对照 ${activeSuiteCount} 条` : `一键跑完 ${activeSuiteCount} 条`)
+                  ? (asyncMode && asyncAvailable
+                      ? (batchVersion === 'contrast' ? `后台对照 ${activeSuiteCount} 条` : `后台跑完 ${activeSuiteCount} 条`)
+                      : (batchVersion === 'contrast' ? `一键对照 ${activeSuiteCount} 条` : `一键跑完 ${activeSuiteCount} 条`))
                   : (batchVersion === 'contrast' ? '一键对照' : '一键跑完')}
             </span>
             {batching && (

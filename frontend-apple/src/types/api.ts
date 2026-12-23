@@ -300,6 +300,9 @@ export interface Capabilities {
   writes_require_auth: boolean
   max_cases_per_run: number
   async_tasks: boolean
+  async_runs_enabled?: boolean
+  async_max_cases_per_run?: number
+  async_worker_configured?: boolean
   database: 'postgresql' | 'sqlite'
   migrations: string
   auto_create_schema: boolean

@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -729,6 +729,13 @@ def process_run_jobs(payload: ProcessJobsRequest | None = None, db: Session = De
     return {"processed": len(results), "results": results}
 
 
+@router.post("/run-jobs/tick")
+def tick_run_jobs(limit: int = Query(1, ge=1, le=5), db: Session = Depends(get_db)):
+    """Scheduled Worker entrypoint; authenticated by AGENTGUARD_WORKER_TOKEN."""
+    results = process_due_jobs(db, limit=limit)
+    return {"processed": len(results), "results": results}
+
+
 @router.get("/runs/batch")
 def run_batch(task_ids: str, db: Session = Depends(get_db), evidence: bool = False):
     """Read one report in two queries. Same private-read guard as /runs/{task_id}."""
@@ -1123,6 +1130,7 @@ class WorkbenchBatchRequest(BaseModel):
     suite_id: str | None = None
     target: str = Field(default="campus", pattern=r"^(campus|deepseek|dify|fastgpt)$")
     agent_id: str | None = None
+    async_mode: bool = False
 
 
 @router.post("/workbench/batch")
@@ -1152,7 +1160,12 @@ def workbench_batch(payload: WorkbenchBatchRequest, db: Session = Depends(get_db
     target_suite_id = (payload.suite_id or "").strip() or SEED_SUITE_ID
     require(db, TestSuite, target_suite_id, "suite_not_found", "测试集")
     # Reuse the existing run pipeline so evidence persists for reports.
-    run_payload = RunCreate(agent_id=agent_id, suite_id=target_suite_id, contrast_id=payload.contrast_id)
+    run_payload = RunCreate(
+        agent_id=agent_id,
+        suite_id=target_suite_id,
+        contrast_id=payload.contrast_id,
+        async_mode=payload.async_mode,
+    )
     run = create_run(run_payload, db)
     return batch_evidence(run, db)
 
