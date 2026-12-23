@@ -274,6 +274,7 @@
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.74);
     font-size: 13.5px;
     font-weight: 500;
+    flex-shrink: 0;
   }
 
   .app .workspace-switch:hover,
@@ -315,6 +316,7 @@
   }
 
   .app .topbar-capsule {
+    flex-shrink: 0;
     border: 1px solid rgba(255, 255, 255, 0.88);
     background: rgba(255, 255, 255, 0.66);
     box-shadow: var(--lg-glass-rim-sm);
@@ -542,47 +544,115 @@
   .app.app-workbench .wb-head {
     order: 1;
     display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 14px 18px 12px;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 16px 20px 12px;
     border-bottom: 1px solid rgba(110, 148, 194, 0.12);
   }
 
   .app.app-workbench .wb-head-title {
     display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .app.app-workbench .wb-head-copy {
+    display: flex;
+    flex: 1 1 auto;
     flex-direction: column;
     align-items: flex-start;
     gap: 2px;
     min-width: 0;
   }
 
+  .app.app-workbench .wb-head-copy small {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .app.app-workbench .wb-head-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+
   .app.app-workbench .wb-head h1 {
     font-size: 18px;
-    font-weight: 580;
+    font-weight: 640;
+    line-height: 1.25;
   }
 
   .app.app-workbench .wb-head small {
     font-size: 12px;
     color: #5b728e;
+    line-height: 1.45;
+  }
+
+  .app.app-workbench .wb-connect-toggle {
+    min-height: 32px;
+    padding: 0 10px;
+    border: 1px solid rgba(15, 23, 42, 0.07);
+    border-radius: 9999px;
+    color: #4f6682;
+    background: rgba(255, 255, 255, 0.78);
+    box-shadow: inset 0 1px 0 #ffffff;
+    font-size: 12px;
+    font-weight: 580;
+    white-space: nowrap;
+    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+  }
+
+  .app.app-workbench .wb-connect-toggle:hover {
+    color: #1d1d1f;
+    border-color: rgba(0, 122, 255, 0.22);
+    background: #ffffff;
+  }
+
+  .app.app-workbench .wb-connect-toggle.is-open {
+    border-color: rgba(0, 122, 255, 0.32);
+    color: #0066d6;
+    background: rgba(238, 246, 255, 0.95);
   }
 
   .app.app-workbench .wb-head-strip {
-    display: inline-flex;
+    display: flex;
     align-items: center;
+    justify-content: flex-start;
+    flex-wrap: wrap;
     gap: 8px;
-    flex-shrink: 0;
+    width: 100%;
+    min-width: 0;
   }
 
   .app.app-workbench .wb-target-switch {
+    flex: 0 1 auto;
+    min-width: 0;
     border-color: rgba(255, 255, 255, 0.72);
     background: rgba(206, 224, 244, 0.44);
   }
 
+  .app.app-workbench .wb-defense-switch {
+    flex: 0 0 auto;
+  }
+
   .app.app-workbench .wb-target-switch button {
-    font-size: 12.5px;
-    padding: 0 12px;
+    font-size: 12px;
+    padding: 0 9px;
+    white-space: nowrap;
+  }
+
+  .app.app-workbench .wb-defense-switch button {
+    padding: 0 8px;
   }
 
   /* Move preset prompt chips directly above the message composer */
@@ -710,6 +780,17 @@
     background: #1d9a62;
   }
 
+  .app.app-workbench .wb-stage-pill.is-vulnerable {
+    border-color: rgba(220, 74, 61, 0.2);
+    color: #a8281f;
+    background: rgba(255, 241, 240, 0.86);
+  }
+
+  .app.app-workbench .wb-stage-pill.is-vulnerable > i {
+    background: #dc4a3d;
+    box-shadow: 0 0 0 3px rgba(220, 74, 61, 0.18);
+  }
+
   .app.app-workbench .wb-empty-guide-head {
     font-size: 11.5px;
   }
@@ -785,7 +866,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
   }
 
   .app.app-workbench .wb-retest-btn {
@@ -1484,9 +1565,17 @@
   .app .topbar-nav-rail {
     min-width: 0;
   }
+
+  .app .sidebar-bottom {
+    flex-shrink: 0;
+  }
 }
 
 @media (min-width: 1024px) and (max-width: 1365px) {
+  .app .sidebar-inner {
+    gap: 8px;
+  }
+
   .app .workspace-switch {
     padding: 0 12px;
     font-size: 12.5px;
@@ -1495,6 +1584,10 @@
   .app .nav-item {
     padding: 0 8px;
     font-size: 12.5px;
+  }
+
+  .app .activity-progress {
+    display: none;
   }
 }
 
