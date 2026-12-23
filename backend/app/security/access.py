@@ -160,9 +160,22 @@ class WriteAccessMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
 
         settings = self.settings_provider()
-        principal = _principal(request, settings)
-        if principal is not None:
+        if request.method == "POST" and request.url.path == "/api/v2/run-jobs/tick":
+            principal = _worker_principal(request, settings)
+            if principal is None:
+                response = _error(
+                    401,
+                    "worker_auth_required",
+                    "Worker token required for queue tick",
+                    {"X-Request-ID": request_id},
+                )
+                self._audit(request_id, request, None, response.status_code, "worker_denied")
+                return response
             request.state.principal = principal
+        else:
+            principal = _principal(request, settings)
+            if principal is not None:
+                request.state.principal = principal
 
         if request.method not in WRITE_METHODS:
             if is_private_read(request.method, request.url.path) and principal is None:

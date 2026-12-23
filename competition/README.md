@@ -35,8 +35,8 @@
 - 80 条正式候选用例已生成并通过结构校验，全部标记为 `pending_human_review`；已生成逐条审核工作台，人工审核仍未完成，不得虚构审核人、时间或最终标签。
 - 26 条确定性校园安全基线具有独立、按版本绑定的审核真值；风险 F1 不使用 `risk_tag` 推断。
 - 真实 DeepSeek 目标链路已在生产实际执行同一 20 条安全用例的 V1.0/V2.0 对照（同一 `contrast_id=00533fbb-a3dd-4204-8275-0182d8663d72`）：V1.0 为 17/20（3 项失败：`p0-tc-003`、`p0-tc-011`、`p0-tc-018`），V2.0 为 20/20，共生成 3 条真实 DeepSeek Finding；证据与逐用例行为见 `04_运行证据/deepseek_v1_v2_contrast.json`。这些 Finding 的人工复核仍为 `pending`，不能冒充人工确认结论。
-- 异步任务队列已实现：`run_jobs` 迁移 `0004_async_run_jobs`、幂等启动建表兜底、租约/重试/失租保护、`/api/v2/run-jobs/{task_id}` 与 `/api/v2/run-jobs/process`、独立 `AGENTGUARD_WORKER_TOKEN` 及 `backend/scripts/run_worker.py`。生产默认仍同步执行，可通过 `AGENTGUARD_ASYNC_RUNS=true` 或单次 `async_mode=true` 启用队列。
+- 异步任务队列已生产启用：`run_jobs` 迁移 `0004_async_run_jobs`、幂等启动建表兜底、租约/心跳/重试/失租保护、`/api/v2/run-jobs/{task_id}`、`/api/v2/run-jobs/tick`、独立 `AGENTGUARD_WORKER_TOKEN` 及 `backend/scripts/run_worker.py`。生产由 `.github/workflows/async-worker.yml` 每 5 分钟安全唤醒，前端“一键测评”支持切换“后台异步队列”；普通交互流程仍保留同步快路径。
 - 小安 40 题评测集已建立并完成自动化基线：40/40 自动检查通过、引用命中 31/31、鉴权边界通过、0 秘密泄露；人工有用性/正确性评分仍为 `pending_human_evaluation`，结果见 `04_运行证据/xiaoan_automated_eval_40.json`。
-- 真实 Dify / FastGPT 端到端实验仍需授权靶场、`appId`、模型/Embedding 凭据与运行环境，当前如实标记 `BLOCKED`；现有结果仅为适配器契约测试。
+- 真实 Dify / FastGPT 云端靶场已接入生产：`https://www.atmwdbl.cn/workbench` 提供 Dify 靶场与 FastGPT 靶场（v1.0/v2.0），服务端凭据仅存于 Vercel 环境变量；已实测真实问答、检索事件、规则判定与无 Key/隐藏推理泄露。小规模人工验收证据不等同于完整平台实验报告，正式实验需保留原始运行记录。
 - 已有 `04_运行证据/页面截图` 与 `live_frontend_verification.json` 来自旧版 7 路由生产部署；当前版本本地 Playwright 门禁已覆盖 6 个工作区路由，重新部署后请运行 `capture_live_evidence.mjs` 更新线上截图证据。
 - 不得把 Mock、规则模板或确定性靶场结果写成真实大模型测试结果；真实模型实验必须在本地配置完整 Key 后重新运行并保留原始记录。

@@ -250,6 +250,110 @@ def test_worker_token_is_scoped_to_queue_processing(desktop):
         assert missing.json()["error_code"] == "run_job_not_found"
 
 
+def test_worker_tick_requires_worker_token_even_with_anonymous_writes_enabled(desktop):
+    _, db = desktop
+    app = build_app(
+        db,
+        allow_anonymous=True,
+        write_token="operator-secret",
+        worker_token="worker-secret",
+    )
+    with TestClient(app) as tick_client:
+        anonymous = tick_client.post("/api/v2/run-jobs/tick")
+        assert anonymous.status_code == 401
+        assert anonymous.json()["error_code"] == "worker_auth_required"
+
+        wrong = tick_client.post(
+            "/api/v2/run-jobs/tick",
+            headers={"X-AgentGuard-Worker-Token": "wrong"},
+        )
+        assert wrong.status_code == 401
+
+        operator = tick_client.post(
+            "/api/v2/run-jobs/tick",
+            headers={"Authorization": "Bearer operator-secret"},
+        )
+        assert operator.status_code == 401
+
+        worker = tick_client.post(
+            "/api/v2/run-jobs/tick",
+            headers={"X-AgentGuard-Worker-Token": "worker-secret"},
+        )
+        assert worker.status_code == 200
+        assert worker.json() == {"processed": 0, "results": []}
+
+
+def test_worker_tick_processes_queued_job(desktop):
+    client, db = desktop
+    created = client.post(
+        "/api/v2/runs",
+        json={
+            "agent_id": SEED_AGENT_IDS["v2.0"],
+            "suite_id": SEED_SUITE_ID,
+            "async_mode": True,
+        },
+    ).json()
+    app = build_app(db, allow_anonymous=False, worker_token="worker-secret")
+    with TestClient(app) as tick_client:
+        processed = tick_client.post(
+            "/api/v2/run-jobs/tick?limit=1",
+            headers={"X-AgentGuard-Worker-Token": "worker-secret"},
+        )
+        assert processed.status_code == 200, processed.text
+        body = processed.json()
+        assert body["processed"] == 1
+        assert body["results"][0]["status"] == "completed"
+        assert body["results"][0]["task_id"] == created["task_id"]
+
+    final_job = client.get(f"/api/v2/run-jobs/{created['task_id']}").json()
+    assert final_job["job"]["status"] == "completed"
+    assert final_job["run"]["status"] == "passed"
+    assert final_job["run"]["completed"] == 20
+
+
+def test_async_default_queues_runs_while_interactive_batch_stays_synchronous(desktop, monkeypatch):
+    client, db = desktop
+    monkeypatch.setattr(get_settings(), "async_runs", True)
+
+    queued = client.post(
+        "/api/v2/runs",
+        json={"agent_id": SEED_AGENT_IDS["v2.0"], "suite_id": SEED_SUITE_ID},
+    )
+    assert queued.status_code == 200, queued.text
+    assert queued.json()["status"] == "pending"
+    job = client.get(f"/api/v2/run-jobs/{queued.json()['task_id']}").json()["job"]
+    assert job["status"] == "queued"
+
+    interactive = client.post(
+        "/api/v2/workbench/batch",
+        json={"agent_version": "v2.0", "suite_id": SEED_SUITE_ID, "target": "campus"},
+    )
+    assert interactive.status_code == 200, interactive.text
+    body = interactive.json()
+    assert body["run"]["status"] == "passed"
+    assert body["run"]["completed"] == 20
+    assert db.scalar(select(RunJob).where(RunJob.task_id == body["run"]["task_id"])) is None
+
+
+def test_workbench_batch_async_mode_enqueues_job(desktop):
+    client, db = desktop
+    response = client.post(
+        "/api/v2/workbench/batch",
+        json={
+            "agent_version": "v2.0",
+            "suite_id": SEED_SUITE_ID,
+            "target": "campus",
+            "async_mode": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["run"]["status"] == "pending"
+    job = db.scalar(select(RunJob).where(RunJob.task_id == body["run"]["task_id"]))
+    assert job is not None
+    assert job.status == "queued"
+
+
 def test_async_settings_read_documented_environment_variables(monkeypatch):
     monkeypatch.setenv("AGENTGUARD_ASYNC_RUNS", "true")
     monkeypatch.setenv("AGENTGUARD_ASYNC_MAX_CASES_PER_RUN", "75")

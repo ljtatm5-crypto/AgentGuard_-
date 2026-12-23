@@ -18,7 +18,7 @@ Dify / FastGPT 通过后端授权接口接入，具体步骤见 Dify / FastGPT �
 
 ## 异步任务队列
 
-默认同步执行受 `AGENTGUARD_MAX_CASES_PER_RUN` 限制。需要后台执行时，可设置 `AGENTGUARD_ASYNC_RUNS=true`，或在单次创建运行时传 `async_mode=true`；任务先写入 `run_jobs` 队列，返回 `pending` 状态。Worker 通过 `backend/scripts/run_worker.py` 消费数据库队列，或由外部使用 `AGENTGUARD_WORKER_TOKEN` 调用 `POST /api/v2/run-jobs/process`。可通过 `GET /api/v2/run-jobs/{task_id}` 查看队列状态。任务支持租约续期、失败重试、失租保护和重试耗尽后的人工复核兜底。
+默认同步执行受 `AGENTGUARD_MAX_CASES_PER_RUN` 限制。生产环境已配置 `AGENTGUARD_ASYNC_RUNS=true` 与 `AGENTGUARD_WORKER_TOKEN`，并由 GitHub Actions 每 5 分钟调用 `POST /api/v2/run-jobs/tick` 消费持久化队列；前端“一键测评”可切换“后台异步队列”。任务先写入 `run_jobs` 并返回 `pending` 状态，支持租约续期、失败重试、失租保护和重试耗尽后的人工复核兜底。本地开发也可运行 `backend/scripts/run_worker.py` 或调用 `POST /api/v2/run-jobs/process`。
 
 ## 如何修复与回归
 
