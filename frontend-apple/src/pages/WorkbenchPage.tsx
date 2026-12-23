@@ -17,6 +17,7 @@ const KIND_LABEL: Record<string, string> = {
 
 const REPORT_QUEUE_KEY = 'agentguard.workbenchReportQueue.v1'
 const SESSION_STORE_KEY = 'agentguard.workbenchSessions.v1'
+const SELECTED_AGENTS_KEY = 'agentguard.workbenchSelectedAgents.v1'
 
 type TargetMode = 'campus' | 'deepseek' | 'dify' | 'fastgpt'
 type RemoteTarget = 'dify' | 'fastgpt'
@@ -27,6 +28,28 @@ const TARGET_TAB_LABEL: Record<TargetMode, string> = {
   deepseek: '真实 DeepSeek',
   dify: 'Dify 靶场',
   fastgpt: 'FastGPT 靶场',
+}
+
+function loadSelectedAgents(): Record<string, string> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const parsed = JSON.parse(window.sessionStorage.getItem(SELECTED_AGENTS_KEY) || '{}') as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    )
+  } catch {
+    return {}
+  }
+}
+
+function persistSelectedAgents(value: Record<string, string>) {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(SELECTED_AGENTS_KEY, JSON.stringify(value))
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 function isRemoteTarget(value: TargetMode): value is RemoteTarget {
@@ -400,6 +423,7 @@ export default function WorkbenchPage() {
   const [reviewing, setReviewing] = useState(false)
   const [error, setError] = useState('')
   const [agents, setAgents] = useState<Agent[]>([])
+  const [selectedAgentIds, setSelectedAgentIds] = useState<Record<string, string>>(() => loadSelectedAgents())
   const [connectOpen, setConnectOpen] = useState(false)
   const [connectBusy, setConnectBusy] = useState(false)
   const [connectError, setConnectError] = useState('')
@@ -447,7 +471,9 @@ export default function WorkbenchPage() {
 
   function remoteAgentFor(value: TargetMode, version: DefenseMode) {
     if (!isRemoteTarget(value)) return undefined
-    return agents.find((agent) => agent.adapter === value && agent.version === version && agent.validate_status === 'validated')
+    const candidates = agents.filter((agent) => agent.adapter === value && agent.version === version && agent.validate_status === 'validated')
+    const selectedId = selectedAgentIds[`${value}:${version}`]
+    return candidates.find((agent) => agent.id === selectedId) ?? candidates[0]
   }
 
   useEffect(() => {
@@ -821,6 +847,11 @@ export default function WorkbenchPage() {
       // Put the newly connected target first so subsequent probes use the
       // exact agent the operator just authorized instead of an earlier one.
       setAgents((prev) => [created, ...prev.filter((agent) => agent.id !== created.id)])
+      setSelectedAgentIds((prev) => {
+        const next = { ...prev, [`${platform}:${version}`]: created.id }
+        persistSelectedAgents(next)
+        return next
+      })
       setSessions((prev) => ({ ...prev, [platform]: emptySession(version) }))
       setTarget(platform)
       setProbeTarget(platform)
