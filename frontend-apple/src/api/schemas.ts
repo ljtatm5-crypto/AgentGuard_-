@@ -82,8 +82,8 @@ const agentSchema = z.object({
   permissions: z.record(z.string(), policyDecision),
   validate_status: z.enum(['validated', 'invalid', 'pending']),
   authorized_scope: z.object({
-    target_type: z.enum(['internal_mock', 'internal_authorized']),
-    external_target_allowed: z.literal(false),
+    target_type: z.enum(['internal_mock', 'internal_authorized', 'authorized_cloud']),
+    external_target_allowed: z.boolean(),
     note: z.string(),
   }),
 })

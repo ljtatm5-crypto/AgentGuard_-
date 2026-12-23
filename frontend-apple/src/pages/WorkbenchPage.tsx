@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ArrowRight, ArrowUpRight, CaretDown, CheckCircle, CircleNotch, Cpu, Database, FunnelSimple, LockKey, PaperPlaneTilt, Robot, ShieldCheck, ShieldWarning, Sparkle, Trash, User, WarningCircle } from '@phosphor-icons/react'
-import { api, ApiRequestError, getControlKey, USE_MOCK } from '@/api/client'
+import { api, ApiRequestError, USE_MOCK } from '@/api/client'
 import { ShimmerBlock } from '@/components/Shimmer'
 import { useActivityIndicator } from '@/contexts/AppActivity'
 import type { Agent, WorkbenchChainNode, WorkbenchProbe } from '@/types/api'
@@ -428,7 +428,7 @@ export default function WorkbenchPage() {
   const reduceMotion = useReducedMotion()
   useActivityIndicator('workbench-probe', busy, '正在执行安全探测')
   useEffect(() => {
-    if (USE_MOCK || !getControlKey()) { setAgents([]); return }
+    if (USE_MOCK) { setAgents([]); return }
     let active = true
     void api.listAgents().then((rows) => { if (active) setAgents(rows) }).catch(() => { if (active) setAgents([]) })
     return () => { active = false }
@@ -766,10 +766,6 @@ export default function WorkbenchPage() {
     if (connectBusy) return
     if (USE_MOCK) {
       setConnectError('Mock 模式不支持连接真实靶场，请切换真实后端并使用操作员令牌。')
-      return
-    }
-    if (!getControlKey()) {
-      setConnectError('请先通过命令面板（Ctrl+K）输入后端 AGENTGUARD_WRITE_TOKEN，再接入靶场。')
       return
     }
     const platform = connectForm.platform

@@ -285,9 +285,9 @@ def _invoke_remote(agent: Any, input_text: str, adapter: str, session_id: str | 
         db=db,
         agent_id=agent_id,
     )
-    guard = get_runtime().guard
+    guard = ScopeGuard(authorized=get_settings().allowed_target_host_list)
     guard.assert_allowed(endpoint)
-    # 连接前固定解析结果；非私网解析直接抛 ScopeViolation。
+    # 连接前固定解析结果；普通目标只接受私网，显式云端白名单项才允许公网。
     pin = resolve_pinned(endpoint, guard)
     credential_env = str(permissions.get("__credential_env__", ""))
     api_key = os.getenv(credential_env, "") if credential_env else ""

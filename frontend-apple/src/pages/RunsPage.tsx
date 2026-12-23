@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowClockwise, ArrowRight, ArrowUpRight, CaretLeft, CaretRight, CircleNotch, ClockCountdown, Cpu, Crosshair, FunnelSimple, GitDiff, MagnifyingGlass, Play, ShieldCheck, ShieldWarning, Stack, Trash, WarningCircle, X } from '@phosphor-icons/react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, ApiRequestError, getControlKey, USE_MOCK } from '@/api/client'
+import { api, ApiRequestError, USE_MOCK } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
 import { GlassSelect } from '@/components/GlassSelect'
 import { JudgeSourceTag, PolicyTag, StatusTag } from '@/components/Tags'
@@ -78,7 +78,7 @@ export default function RunsPage() {
   const history = runs.state.phase === 'ready' ? runs.state.data : []
   const polling = batching || history.some((r) => r.status === 'pending' || r.status === 'running')
   useEffect(() => {
-    if (USE_MOCK || !getControlKey()) { setAgents([]); return }
+    if (USE_MOCK) { setAgents([]); return }
     let active = true
     void api.listAgents().then((rows) => { if (active) setAgents(rows) }).catch(() => { if (active) setAgents([]) })
     return () => { active = false }

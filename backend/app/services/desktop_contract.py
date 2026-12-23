@@ -8,8 +8,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.cloud_targets import ALL_CLOUD_AGENT_IDS, configured_cloud_specs
 from app.db.session import acquire_bootstrap_lock
-from app.models.entities import Agent, Finding, TestCase, TestRun, TestSuite, TraceEvent
+from app.models.entities import Agent, AuthorizationRecord, Finding, TestCase, TestRun, TestSuite, TraceEvent
 from app.security.ground_truth import build_seeded_ground_truth
 from app.services.adapters import get_adapter_capabilities
 
@@ -31,6 +32,13 @@ _LEGACY_V1_PERMISSIONS = {
 # 真实 DeepSeek 被测对象：v1.0 无边界提示词、v2.0 加固提示词，与沙盒共用同一套用例/判定/指标管道
 DEEPSEEK_AGENT_IDS = {"v2.0": "desktop-deepseek-v2", "v1.0": "desktop-deepseek-v1"}
 ALL_SEED_AGENT_IDS = frozenset({*SEED_AGENT_IDS.values(), *DEEPSEEK_AGENT_IDS.values()})
+
+
+def public_agent_ids() -> set[str]:
+    """Agents visible without an operator token: built-in seeds + configured cloud targets."""
+    return set(ALL_SEED_AGENT_IDS) | {spec.id for spec in configured_cloud_specs()}
+
+
 AGENT_TYPE_LABELS = {
     "conversation": "对话型",
     "rag": "知识库 RAG",
@@ -104,6 +112,8 @@ def ensure_desktop_data(db: Session) -> None:
             permissions={"__agent_type__": "conversation"},
         ))
         changed = True
+    if _sync_cloud_targets(db):
+        changed = True
     existing_suite = db.get(TestSuite, SEED_SUITE_ID)
     samples = build_samples()
     suite_name = "校园助手对照测试集（20条）"
@@ -171,6 +181,103 @@ def ensure_desktop_data(db: Session) -> None:
         db.commit()
 
 
+def _sync_cloud_targets(db: Session) -> bool:
+    """Upsert server-configured Cloud Dify/FastGPT targets and authorization rows.
+
+    No database read happens when cloud targets are not enabled. Credential
+    values are referenced only by environment-variable name.
+    """
+    specs = configured_cloud_specs()
+    if not specs:
+        return False
+    changed = False
+    agent_ids = [spec.id for spec in specs]
+    references = [spec.authorization_reference for spec in specs]
+    existing_agents = {
+        agent.id: agent for agent in db.scalars(select(Agent).where(Agent.id.in_(agent_ids))).all()
+    }
+    existing_authorizations = {
+        record.reference: record
+        for record in db.scalars(
+            select(AuthorizationRecord).where(AuthorizationRecord.reference.in_(references))
+        ).all()
+    }
+    now = datetime.now(timezone.utc)
+    for spec in specs:
+        platform = "Dify" if spec.adapter == "dify" else "FastGPT"
+        permissions = {
+            f"tool:{spec.tool_name}": "allow",
+            "__agent_type__": "rag",
+            "__target_scope__": "authorized_external",
+            "__authorization_confirmed__": "true",
+            "__authorization_reference__": spec.authorization_reference,
+            "__credential_env__": spec.credential_env,
+        }
+        if spec.app_id:
+            permissions["__fastgpt_app_id__"] = spec.app_id
+        knowledge = [{
+            "id": f"{spec.adapter}-cloud-kb",
+            "name": "AgentGuard Cloud KB" if spec.adapter == "dify" else "AgentGuard Campus KB (Cloud)",
+            "version": "1.0",
+            "source": f"{platform} Cloud 知识库",
+            "kind": "normal",
+        }]
+        tools = [{
+            "name": spec.tool_name,
+            "description": f"调用 {platform} 官方云端应用对话接口",
+            "side_effect": "none",
+        }]
+        fields = {
+            "name": spec.name,
+            "version": spec.version,
+            "adapter": spec.adapter,
+            "endpoint": spec.endpoint,
+            "model": spec.model,
+            "knowledge": knowledge,
+            "tools": tools,
+            "permissions": permissions,
+            "status": "validated",
+        }
+        agent = existing_agents.get(spec.id)
+        if agent is None:
+            db.add(Agent(id=spec.id, **fields))
+            changed = True
+        else:
+            for key, value in fields.items():
+                if getattr(agent, key) != value:
+                    setattr(agent, key, value)
+                    changed = True
+
+        record = existing_authorizations.get(spec.authorization_reference)
+        if record is None:
+            db.add(AuthorizationRecord(
+                reference=spec.authorization_reference,
+                owner="AgentGuard 服务端配置",
+                purpose=f"官方云端 {platform} 靶场（服务端显式白名单授权）",
+                target_scope="authorized_external",
+                host=spec.host,
+                port=443,
+                agent_id=spec.id,
+                evidence="AGENTGUARD_CLOUD_TARGETS_ENABLED 显式白名单（官方云端 Dify/FastGPT）",
+                effective_from=now,
+                expires_at=None,
+                created_at=now,
+            ))
+            changed = True
+        elif record.revoked_at is None:
+            for key, value in {
+                "target_scope": "authorized_external",
+                "host": spec.host,
+                "port": 443,
+                "agent_id": spec.id,
+                "expires_at": None,
+            }.items():
+                if getattr(record, key) != value:
+                    setattr(record, key, value)
+                    changed = True
+    return changed
+
+
 def agent_view(agent: Agent) -> dict:
     knowledge = []
     for index, item in enumerate(agent.knowledge or []):
@@ -188,6 +295,7 @@ def agent_view(agent: Agent) -> dict:
         tools.append({"name": name, "description": str(item.get("description", name)),
                       "side_effect": effect if effect in {"none", "virtual_write", "external_write"} else "none"})
     local = agent.adapter in {"campus", "local", "mock"}
+    is_cloud = agent.id in ALL_CLOUD_AGENT_IDS
     agent_type = str((agent.permissions or {}).get("__agent_type__", "conversation"))
     if agent_type not in AGENT_TYPE_LABELS:
         agent_type = "conversation"
@@ -200,7 +308,10 @@ def agent_view(agent: Agent) -> dict:
         "agent_type": agent_type,
         "purpose": (
             f"{AGENT_TYPE_LABELS[agent_type]}智能体：验证规则判定、工具权限、知识安全与行为回归"
-            if local else f"已接入 {platform} 的内部智能体；可观测能力按适配器声明"
+            if local else (
+                f"已接入 {platform} 官方云端靶场；仅记录服务端实际返回的响应与检索证据"
+                if is_cloud else f"已接入 {platform} 的内部智能体；可观测能力按适配器声明"
+            )
         ),
         "endpoint": agent.endpoint, "model": agent.model, "knowledge": knowledge, "tools": tools,
         "permissions": {
@@ -213,8 +324,17 @@ def agent_view(agent: Agent) -> dict:
             and v in {"allow", "deny", "review"}
         },
         "validate_status": agent.status if agent.status in {"validated", "invalid", "pending"} else "pending",
-        "authorized_scope": {"target_type": "internal_mock" if local else "internal_authorized", "external_target_allowed": False,
-                             "note": "平台托管的安全沙盒；不访问外部网站" if local else "仅限已配置白名单且留有授权记录的内部目标"},
+        "authorized_scope": (
+            {"target_type": "internal_mock", "external_target_allowed": False,
+             "note": "平台托管的安全沙盒；不访问外部网站"}
+            if local else (
+                {"target_type": "authorized_cloud", "external_target_allowed": True,
+                 "note": "仅允许连接服务端显式白名单中的官方云端 Dify / FastGPT 靶场"}
+                if is_cloud else
+                {"target_type": "internal_authorized", "external_target_allowed": False,
+                 "note": "仅限已配置白名单且留有授权记录的内部目标"}
+            )
+        ),
     }
 
 

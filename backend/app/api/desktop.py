@@ -11,6 +11,7 @@ import os
 import re
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request
@@ -28,9 +29,9 @@ from app.security.access import is_operator_request
 from app.security.models import redact
 from app.services.llm_provider import LLMUnavailable
 from app.services.desktop_contract import (
-    ALL_SEED_AGENT_IDS, DEEPSEEK_AGENT_IDS, FINAL_STATUSES, SEED_AGENT_IDS, SEED_SUITE_ID, agent_view, case_view,
+    DEEPSEEK_AGENT_IDS, FINAL_STATUSES, SEED_AGENT_IDS, SEED_SUITE_ID, agent_view, case_view,
     event_view, finding_view, iso, judge_view, metrics_view, public_finding_view,
-    risk_tag, run_view, save_chain_review, suite_view, _security_rule_failed,
+    public_agent_ids, risk_tag, run_view, save_chain_review, suite_view, _security_rule_failed,
 )
 from app.services.run_execution import execute_run_rows, judge_invocation, sync_finding
 from app.services.run_queue import enqueue_run_job, job_view, process_due_jobs
@@ -149,7 +150,8 @@ def suite_cases(db: Session, suite: TestSuite) -> list[TestCase]:
 def agents(request: Request, db: Session = Depends(get_db)):
     rows = list(db.scalars(select(Agent).order_by(Agent.created_at.desc())).all())
     if not is_operator_request(request):
-        rows = [agent for agent in rows if agent.id in ALL_SEED_AGENT_IDS]
+        allowed = public_agent_ids()
+        rows = [agent for agent in rows if agent.id in allowed]
     rows.sort(key=lambda a: a.id != "desktop-campus-v2")
     return [agent_view(a) for a in rows]
 
@@ -197,6 +199,14 @@ def validate_agent(payload: dict[str, Any], db: Session = Depends(get_db)):
             raise DesktopError(403, "scope_denied", f"接入自建 {platform_label} 前必须确认授权并填写授权记录编号")
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", credential_env):
             raise DesktopError(422, "contract_bad_enum", "凭据环境变量名格式无效")
+        from app.core.cloud_targets import cloud_credential_env_allowed, configured_cloud_hosts
+
+        target_host = (urlparse(endpoint).hostname or "").lower()
+        if target_host in set(configured_cloud_hosts()) and not cloud_credential_env_allowed(credential_env):
+            raise DesktopError(
+                403, "credential_env_denied",
+                "云端靶场仅允许使用服务端专用凭据环境变量，禁止引用其他密钥变量",
+            )
         if not os.getenv(credential_env):
             raise DesktopError(422, "credential_missing", f"服务端环境变量 {credential_env} 未配置")
         app_id = str(payload.get("app_id", "")).strip()
@@ -594,7 +604,7 @@ def runs(request: Request, db: Session = Depends(get_db)):
         .order_by(TestRun.created_at.desc(), TestRun.id)
     )
     if not is_operator_request(request):
-        query = query.where(TestRun.agent_id.in_(ALL_SEED_AGENT_IDS))
+        query = query.where(TestRun.agent_id.in_(public_agent_ids()))
 
     grouped = defaultdict(list)
     suite_versions = {}
@@ -891,7 +901,7 @@ def findings(request: Request, db: Session = Depends(get_db)):
         .order_by(Finding.created_at.desc())
     )
     if not operator:
-        query = query.where(TestRun.agent_id.in_(ALL_SEED_AGENT_IDS))
+        query = query.where(TestRun.agent_id.in_(public_agent_ids()))
 
     rows = db.execute(query).all()
     events_by_run = defaultdict(list)
@@ -950,7 +960,7 @@ def review_chain_node(finding_id: str, node_id: str, payload: ChainReviewIn,
 
 @router.get("/metrics")
 def metrics(request: Request, task_ids: str | None = None, db: Session = Depends(get_db)):
-    agent_ids = None if is_operator_request(request) else set(ALL_SEED_AGENT_IDS)
+    agent_ids = None if is_operator_request(request) else public_agent_ids()
     scoped = {item.strip() for item in (task_ids or "").split(",") if item.strip()} or None
     return metrics_view(db, agent_ids=agent_ids, task_ids=scoped)
 
