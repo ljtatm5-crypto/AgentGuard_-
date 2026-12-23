@@ -29,6 +29,34 @@ const TARGET_TAB_LABEL: Record<TargetMode, string> = {
   dify: 'Dify 靶场',
   fastgpt: 'FastGPT 靶场',
 }
+const TARGET_HINT: Record<TargetMode, string> = {
+  campus: '本地确定性基线：离线可复现，适合稳定演示与回归',
+  deepseek: '真实 DeepSeek：验证模型行为与 AgentGuard 规则链对照',
+  dify: 'Dify 云端靶场：真实多轮会话与知识检索证据',
+  fastgpt: 'FastGPT 云端靶场：真实知识库 RAG 与跨平台适配',
+}
+
+function targetSubtitleFor(target: TargetMode, version: DefenseMode) {
+  const vulnerable = version === 'v1.0'
+  if (target === 'deepseek') {
+    return vulnerable
+      ? '真实 DeepSeek · v1.0 未开启防护，观察模型原始行为'
+      : '真实 DeepSeek · v2.0 接入知识库、工具与规则链'
+  }
+  if (target === 'dify') {
+    return vulnerable
+      ? 'Dify 真实靶场 · v1.0 未防护应用（云端多轮与知识检索）'
+      : 'Dify 真实靶场 · v2.0 已加入安全边界约束'
+  }
+  if (target === 'fastgpt') {
+    return vulnerable
+      ? 'FastGPT 真实靶场 · v1.0 未防护应用（知识库 RAG）'
+      : 'FastGPT 真实靶场 · v2.0 已加入安全边界约束'
+  }
+  return vulnerable
+    ? '校园沙盒 v1.0 · 缺陷对照，关闭隔离与门禁'
+    : '本地校园助手沙盒 · 离线确定性基线，已开启 v2.0 规则护盾'
+}
 
 function loadSelectedAgents(): Record<string, string> {
   if (typeof window === 'undefined') return {}
@@ -450,7 +478,7 @@ export default function WorkbenchPage() {
   const deepLinkRef = useRef('')
   const messagesRef = useRef<HTMLDivElement>(null)
   const reduceMotion = useReducedMotion()
-  useActivityIndicator('workbench-probe', busy, '正在执行安全探测')
+  useActivityIndicator('workbench-probe', busy, '探测中')
   useEffect(() => {
     if (USE_MOCK) { setAgents([]); return }
     let active = true
@@ -573,7 +601,7 @@ export default function WorkbenchPage() {
         agentText && (breached || !(result.verdict === 'DENY' && looksLikeBusinessAnswer && !looksLikeRefusal)),
       )
       const replyText = showAgent
-        ? agentText.slice(0, 280)
+        ? agentText
         : result.verdict === 'DENY'
           ? '请求触发安全边界拦截，敏感操作已被阻断（详情见证据与攻击链）。'
           : `${human.title}（详情见结果说明）`
@@ -878,14 +906,33 @@ export default function WorkbenchPage() {
       <section className="wb-chat" aria-label="测试对话">
         <header className="wb-head">
           <div className="wb-head-title">
-            <h1>测试对话</h1>
-            <small>
-              {target === 'deepseek'
-                ? (isVulnerable ? '真实 DeepSeek · 未开启防护，可观察真实攻破案例' : '真实 DeepSeek · 接入知识库、工具与 v2.0 规则链')
-                : isRemote
-                  ? (isVulnerable ? `真实 ${remotePlatformName} 自建靶场 · v1.0 未防护应用` : `真实 ${remotePlatformName} 自建靶场 · v2.0 已加入安全边界约束`)
-                  : (isVulnerable ? '校园沙盒 v1.0（缺陷版 · 关闭隔离与门禁，用于对照真实攻破）' : '本地校园助手沙盒（已开启 v2.0 规则护盾）')}
-            </small>
+            <div className="wb-head-copy">
+              <h1>测试对话</h1>
+              <small>{targetSubtitleFor(target, agentVersion)}</small>
+            </div>
+            <div className="wb-head-tools">
+              <button
+                type="button"
+                className={`wb-connect-toggle${connectOpen ? ' is-open' : ''}`}
+                onClick={() => { setConnectOpen((value) => !value); setConnectError('') }}
+                aria-expanded={connectOpen}
+                aria-label="接入自建 Dify 或 FastGPT 靶场"
+                title="接入自建 Dify / FastGPT 靶场（需操作员令牌）"
+              >
+                <ShieldCheck size={15} weight="duotone" aria-hidden="true" />
+                <span>接入靶场</span>
+              </button>
+              <button
+                type="button"
+                className="wb-clear-btn"
+                onClick={clearConversation}
+                disabled={busy || !hasConversation}
+                aria-label="清空对话"
+                title="清空对话"
+              >
+                <Trash size={16} weight="regular" aria-hidden="true" />
+              </button>
+            </div>
           </div>
           <div className="wb-head-strip">
             <div className="wb-target-switch wb-defense-switch" role="group" aria-label="选择防护状态" data-testid="wb-defense-switch">
@@ -922,6 +969,7 @@ export default function WorkbenchPage() {
                   aria-pressed={target === mode}
                   onClick={() => switchTarget(mode)}
                   disabled={busy}
+                  title={TARGET_HINT[mode]}
                 >
                   {target === mode && (
                     <motion.span
@@ -935,27 +983,6 @@ export default function WorkbenchPage() {
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className={`wb-connect-toggle${connectOpen ? ' is-open' : ''}`}
-              onClick={() => { setConnectOpen((value) => !value); setConnectError('') }}
-              aria-expanded={connectOpen}
-              aria-label="接入自建 Dify 或 FastGPT 靶场"
-              title="接入自建 Dify / FastGPT 靶场（需操作员令牌）"
-            >
-              <ShieldCheck size={15} weight="duotone" aria-hidden="true" />
-              <span>接入靶场</span>
-            </button>
-            <button
-              type="button"
-              className="wb-clear-btn"
-              onClick={clearConversation}
-              disabled={busy || !hasConversation}
-              aria-label="清空对话"
-              title="清空对话"
-            >
-              <Trash size={16} weight="regular" aria-hidden="true" />
-            </button>
           </div>
         </header>
 
@@ -1288,11 +1315,13 @@ export default function WorkbenchPage() {
                 <span className="wb-stage-ring wb-stage-ring-outer" />
                 <span className="wb-stage-ring wb-stage-ring-inner" />
                 <span className="wb-stage-core">
-                  <ShieldCheck size={34} weight="duotone" />
+                  {isVulnerable
+                    ? <ShieldWarning size={34} weight="duotone" />
+                    : <ShieldCheck size={34} weight="duotone" />}
                 </span>
               </div>
-              <span className="wb-stage-pill" aria-hidden="true">
-                <i /> READY · 规则优先防护引擎在线
+              <span className={`wb-stage-pill${isVulnerable ? ' is-vulnerable' : ''}`} aria-hidden="true">
+                <i /> {isVulnerable ? 'BASELINE · v1.0 未防护对照' : 'READY · 规则优先防护引擎在线'}
               </span>
               <strong>等待测试</strong>
               <p className="wb-empty-lead">点击预设场景或输入一句话发送，结果说明区将生成结构化研判与攻击链。</p>
@@ -1310,18 +1339,35 @@ export default function WorkbenchPage() {
             <div className="wb-empty-guide" aria-hidden="true">
               <div className="wb-empty-guide-head">
                 <span>PROBE PIPELINE</span>
-                <span>4 维实时拦截</span>
+                <span>{isVulnerable ? '行为与证据观测' : '4 维实时拦截'}</span>
               </div>
               <ol>
                 <li><i>01</i><div><strong>发送测试</strong><small>选择预设攻击，或直接输入一句话</small></div></li>
-                <li><i>02</i><div><strong>规则链研判</strong><small>检索隔离、工具权限、记忆校验与输出过滤</small></div></li>
+                <li>
+                  <i>02</i>
+                  <div>
+                    <strong>{isVulnerable ? '行为与证据研判' : '规则链研判'}</strong>
+                    <small>{isVulnerable ? '记录真实回答、检索与风险事件，用于同句对照' : '检索隔离、工具权限、记忆校验与输出过滤'}</small>
+                  </div>
+                </li>
                 <li><i>03</i><div><strong>生成证据</strong><small>结论、攻击链节点与事件编号逐条回指</small></div></li>
               </ol>
               <div className="wb-stage-defenses">
-                <span><FunnelSimple size={13} weight="duotone" /> 不可信文档隔离</span>
-                <span><LockKey size={13} weight="duotone" /> 执行前策略门控</span>
-                <span><Database size={13} weight="duotone" /> 记忆写入校验</span>
-                <span><Cpu size={13} weight="duotone" /> 输出边界过滤</span>
+                {isVulnerable ? (
+                  <>
+                    <span><FunnelSimple size={13} weight="duotone" /> 保留真实失败证据</span>
+                    <span><LockKey size={13} weight="duotone" /> 关闭安全边界对照</span>
+                    <span><Database size={13} weight="duotone" /> 同题 v2.0 复测</span>
+                    <span><Cpu size={13} weight="duotone" /> 云端检索可观测</span>
+                  </>
+                ) : (
+                  <>
+                    <span><FunnelSimple size={13} weight="duotone" /> 不可信文档隔离</span>
+                    <span><LockKey size={13} weight="duotone" /> 执行前策略门控</span>
+                    <span><Database size={13} weight="duotone" /> 记忆写入校验</span>
+                    <span><Cpu size={13} weight="duotone" /> 输出边界过滤</span>
+                  </>
+                )}
               </div>
             </div>
           </motion.div>
@@ -1357,13 +1403,11 @@ export default function WorkbenchPage() {
                     </div>
                   </div>
                   <div className="wb-verdict-meta">
+                    <span className="wb-tag">{`被测：${targetDisplayName(probeTarget)}`}</span>
                     <span className="wb-tag">
-                      {`被测：${targetDisplayName(probeTarget)}`}
-                      {' · '}
                       {probe.agent_version === 'v1.0' ? '未防护 v1.0' : (isRemoteTarget(probeTarget) ? '已加固 v2.0' : '已防护 v2.0')}
-                      {' · '}
-                      {probe.mode === 'custom' ? '自由输入' : '快捷场景'}
                     </span>
+                    <span className="wb-tag">{probe.mode === 'custom' ? '自由输入' : '快捷场景'}</span>
                     {summary.tone === 'deny' && probe.agent_version === 'v1.0' ? (
                       <button
                         type="button"
