@@ -998,6 +998,8 @@ def _resolve_workbench_agent(
             raise DesktopError(404, "agent_not_found", "未找到指定的远程智能体")
         if asset.adapter != target:
             raise DesktopError(422, "contract_bad_enum", "智能体适配器与所选靶场类型不一致")
+        if asset.version != version:
+            raise DesktopError(409, "agent_version_mismatch", "指定智能体版本与请求版本不一致，禁止混合标记实验结果")
         if asset.status != "validated":
             raise DesktopError(409, "agent_not_validated", "请先完成远程靶场校验")
         return asset

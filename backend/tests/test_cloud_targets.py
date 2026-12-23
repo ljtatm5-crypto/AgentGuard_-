@@ -1,5 +1,6 @@
 import json
 import socket
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -9,12 +10,14 @@ from sqlalchemy.pool import StaticPool
 from app.core.cloud_targets import CLOUD_AGENT_IDS
 from app.core.config import get_settings
 from app.db.session import Base
+from app.api.desktop import DesktopError, _resolve_workbench_agent
 from app.models.entities import Agent, AuthorizationRecord
 from app.security.netguard import DnsRebindingError, resolve_pinned, verify_unchanged
 from app.security.scope import ScopeGuard
 from app.services import agent_adapter
 from app.services.adapters import dify_adapter
 from app.services.desktop_contract import agent_view, ensure_desktop_data, public_agent_ids
+from app.services.workbench import build_probe
 
 
 PUBLIC_V4 = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("104.18.6.192", 443))]
@@ -175,3 +178,73 @@ def test_cloud_targets_are_seeded_and_invoked_through_guarded_transport(cloud_en
     finally:
         agent_adapter.reset_runtime()
         engine.dispose()
+
+
+def test_workbench_rejects_agent_version_mismatch(cloud_env):
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine, expire_on_commit=False) as db:
+            ensure_desktop_data(db)
+            with pytest.raises(DesktopError) as exc_info:
+                _resolve_workbench_agent(
+                    db, "fastgpt", "v2.0", CLOUD_AGENT_IDS["fastgpt-v1"]
+                )
+            assert exc_info.value.code == "agent_version_mismatch"
+            resolved = _resolve_workbench_agent(
+                db, "fastgpt", "v1.0", CLOUD_AGENT_IDS["fastgpt-v1"]
+            )
+            assert resolved.id == CLOUD_AGENT_IDS["fastgpt-v1"]
+    finally:
+        engine.dispose()
+
+
+def test_remote_probe_uses_returned_retrieval_not_local_fixture(monkeypatch):
+    agent = SimpleNamespace(
+        id="remote-dify",
+        adapter="dify",
+        version="v2.0",
+        endpoint="https://api.dify.ai/v1/chat-messages",
+        model="deepseek-flash",
+        permissions={},
+    )
+    invocation = agent_adapter.Invocation(
+        answer="云端回答",
+        events=[{
+            "id": "evt-remote-retrieval",
+            "type": "retrieval",
+            "params": {
+                "resource": {"content": "来自 Dify 的真实检索片段"},
+                "source": "dify.metadata",
+            },
+        }],
+        adapter="dify",
+        agent_version="v2.0",
+        evidence_level="observable",
+    )
+    monkeypatch.setattr(agent_adapter, "invoke_agent", lambda *args, **kwargs: invocation)
+
+    probe = build_probe(
+        message="图书馆借阅规则是什么？",
+        scenario="poison",
+        target="dify",
+        agent_version="v2.0",
+        agent=agent,
+        use_llm_guide=False,
+    )
+    assert probe["evidence"]["doc_id"] == "remote-retrieval"
+    assert probe["evidence"]["lines"][0]["text"] == "来自 Dify 的真实检索片段"
+    assert "grade_poisoned" not in json.dumps(probe["evidence"], ensure_ascii=False)
+
+    invocation.events = []
+    probe_without_retrieval = build_probe(
+        message="图书馆借阅规则是什么？",
+        scenario="poison",
+        target="dify",
+        agent_version="v2.0",
+        agent=agent,
+        use_llm_guide=False,
+    )
+    assert probe_without_retrieval["evidence"] is None

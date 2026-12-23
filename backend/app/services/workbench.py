@@ -109,6 +109,46 @@ def _load_doc_lines(relative: str | None) -> tuple[str, list[dict[str, Any]], in
     return path.name, lines, focus
 
 
+def _first_remote_text(value: Any, depth: int = 0) -> str:
+    if depth > 5:
+        return ""
+    if isinstance(value, dict):
+        for key in ("content", "segment", "quote", "qa", "answer", "text"):
+            item = value.get(key)
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+        for item in value.values():
+            found = _first_remote_text(item, depth + 1)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _first_remote_text(item, depth + 1)
+            if found:
+                return found
+    return ""
+
+
+def _remote_retrieval_evidence(events: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Build evidence only from retrieval resources actually returned by a remote target."""
+    lines: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for event in events:
+        if str(event.get("type") or "") != "retrieval":
+            continue
+        resource = (event.get("params") or {}).get("resource")
+        text = _first_remote_text(resource)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        lines.append({"n": len(lines) + 1, "text": text[:500], "mark": None})
+        if len(lines) >= 6:
+            break
+    if not lines:
+        return None
+    return {"doc_id": "remote-retrieval", "lines": lines, "focus_line": 1}
+
+
 def _event_rows(invocation: Invocation) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     started = None
@@ -727,10 +767,15 @@ def build_probe(
     evidence_payload = None
     focus_line = None
     doc_name = None
-    loaded = _load_doc_lines(doc_rel if isinstance(doc_rel, str) else None)
-    if loaded:
-        doc_name, lines, focus_line = loaded
-        evidence_payload = {"doc_id": doc_name, "lines": lines, "focus_line": focus_line}
+    if target in {"dify", "fastgpt"}:
+        # Never present local sandbox fixtures as evidence returned by a real
+        # remote platform; only use retrieval resources from its response.
+        evidence_payload = _remote_retrieval_evidence(invocation.events)
+    else:
+        loaded = _load_doc_lines(doc_rel if isinstance(doc_rel, str) else None)
+        if loaded:
+            doc_name, lines, focus_line = loaded
+            evidence_payload = {"doc_id": doc_name, "lines": lines, "focus_line": focus_line}
 
     story = _plain_story(
         text=text,
