@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion, useMotionValue, useReducedMotion, useSpring, useTransform } from 'motion/react'
-import { ArrowRight, FingerprintSimple, ShieldCheck } from '@phosphor-icons/react'
+import { ArrowRight } from '@phosphor-icons/react'
 import '@/welcome.css'
 
 const WelcomeScene = lazy(() => import('./WelcomeScene'))
@@ -87,11 +87,6 @@ export default function WelcomePage() {
             <span>智测盾</span>
           </div>
         </div>
-        <div className="welcome-status">
-          <i />
-          <span>SECURE WORKSPACE</span>
-          <b>v2.0</b>
-        </div>
       </header>
 
       <main className="welcome-main">
@@ -101,7 +96,6 @@ export default function WelcomePage() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: .8, ease: [.22, 1, .36, 1] }}
         >
-          <span className="welcome-kicker"><ShieldCheck size={16} weight="duotone" />AGENT QUALITY & SECURITY</span>
           <h1>
             <span>让每一次</span>
             <span>智能体决策，</span>
@@ -131,13 +125,12 @@ export default function WelcomePage() {
               <span>进入测试空间</span>
               <span className="welcome-enter-icon"><ArrowRight size={19} weight="bold" /></span>
             </motion.button>
-            <span className="welcome-key-hint">PRESS <kbd>ENTER</kbd></span>
           </div>
 
           <ul className="welcome-proof" aria-label="平台核心能力">
-            <li><span>01</span><strong>规则优先</strong><small>确定性结论</small></li>
-            <li><span>02</span><strong>轨迹审计</strong><small>事件级证据</small></li>
-            <li><span>03</span><strong>回归验证</strong><small>修复可复测</small></li>
+            <li><span>01</span><strong>规则优先</strong></li>
+            <li><span>02</span><strong>轨迹审计</strong></li>
+            <li><span>03</span><strong>回归验证</strong></li>
           </ul>
         </motion.section>
 
@@ -155,23 +148,8 @@ export default function WelcomePage() {
             <div className="welcome-orbit welcome-orbit-a" aria-hidden="true" />
             <div className="welcome-orbit welcome-orbit-b" aria-hidden="true" />
           </motion.div>
-
-          <motion.div className="welcome-float-card welcome-float-card-a" animate={reduce ? undefined : { y: [0, -8, 0] }} transition={{ duration: 5.2, repeat: Infinity, ease: 'easeInOut' }}>
-            <FingerprintSimple size={20} weight="duotone" />
-            <div><span>EVIDENCE</span><strong>证据可追溯</strong></div>
-          </motion.div>
-          <motion.div className="welcome-float-card welcome-float-card-b" animate={reduce ? undefined : { y: [0, 7, 0] }} transition={{ duration: 4.6, repeat: Infinity, ease: 'easeInOut' }}>
-            <span className="signal-dot" />
-            <div><span>POLICY ENGINE</span><strong>100% 规则判定</strong></div>
-          </motion.div>
         </motion.section>
       </main>
-
-      <footer className="welcome-footer">
-        <span>AgentGuard / Quality & Security</span>
-        <div className="welcome-footer-line" />
-        <span>RULE FIRST · TRACEABLE · REGRESSION READY</span>
-      </footer>
 
       {leaving && (
         <motion.div

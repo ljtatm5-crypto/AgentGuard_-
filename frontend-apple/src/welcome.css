@@ -98,41 +98,6 @@
   letter-spacing: .18em;
 }
 
-.welcome-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 10px 8px 12px;
-  border: 1px solid rgba(255, 255, 255, .12);
-  border-radius: 999px;
-  color: rgba(225, 235, 246, .58);
-  background: rgba(255, 255, 255, .035);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
-  backdrop-filter: blur(18px) saturate(130%);
-  -webkit-backdrop-filter: blur(18px) saturate(130%);
-  font-size: 11px;
-  font-weight: 680;
-  letter-spacing: .14em;
-}
-
-.welcome-status i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ice);
-  box-shadow: 0 0 0 4px rgba(203, 231, 255, .09), 0 0 20px rgba(203, 231, 255, .8);
-  animation: welcome-status-pulse 2.4s ease-in-out infinite;
-}
-
-.welcome-status b {
-  padding: 3px 6px;
-  border-radius: 99px;
-  color: rgba(255, 255, 255, .78);
-  background: rgba(255, 255, 255, .07);
-  font-size: 10px;
-  letter-spacing: .06em;
-}
-
 .welcome-main {
   position: relative;
   z-index: 3;
@@ -149,27 +114,6 @@
 .welcome-copy {
   max-width: 690px;
   padding-top: 12px;
-}
-
-.welcome-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 1px solid rgba(255, 255, 255, .11);
-  border-radius: 999px;
-  color: rgba(225, 238, 249, .68);
-  background: rgba(255, 255, 255, .03);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: .16em;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-}
-
-.welcome-kicker svg {
-  color: var(--ice);
 }
 
 .welcome-copy h1 {
@@ -274,25 +218,6 @@
   transform: translateX(2px) rotate(-4deg);
 }
 
-.welcome-key-hint {
-  color: rgba(222, 234, 246, .46);
-  font-family: "SF Mono", "Cascadia Code", monospace;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: .11em;
-  white-space: nowrap;
-}
-
-.welcome-key-hint kbd {
-  margin-left: 6px;
-  padding: 4px 7px;
-  border: 1px solid rgba(255,255,255,.12);
-  border-radius: 5px;
-  color: rgba(236,244,252,.56);
-  background: rgba(255,255,255,.045);
-  font: inherit;
-}
-
 .welcome-proof {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -306,7 +231,7 @@
 .welcome-proof li {
   display: grid;
   grid-template-columns: auto 1fr;
-  grid-template-rows: auto auto;
+  align-items: center;
   column-gap: 9px;
   padding: 0 18px;
   border-left: 1px solid rgba(255,255,255,.1);
@@ -318,12 +243,10 @@
 }
 
 .welcome-proof li > span {
-  grid-row: 1 / 3;
-  align-self: start;
   color: rgba(189, 220, 250, .36);
   font-family: "SF Mono", monospace;
   font-size: 10px;
-  line-height: 1.8;
+  line-height: 1;
 }
 
 .welcome-proof strong {
@@ -331,13 +254,6 @@
   font-size: 13px;
   font-weight: 640;
   letter-spacing: .02em;
-}
-
-.welcome-proof small {
-  margin-top: 2px;
-  color: rgba(220,231,242,.5);
-  font-size: 11px;
-  line-height: 1.45;
 }
 
 .welcome-visual {
@@ -437,80 +353,6 @@
   animation: welcome-orbit-spin-reverse 24s linear infinite;
 }
 
-.welcome-float-card {
-  position: absolute;
-  z-index: 6;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 13px;
-  border: 1px solid rgba(255,255,255,.16);
-  border-radius: 12px;
-  color: rgba(241,247,253,.9);
-  background: linear-gradient(135deg, rgba(255,255,255,.1), rgba(255,255,255,.035));
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.17), 0 18px 45px rgba(0,0,0,.25);
-  backdrop-filter: blur(20px) saturate(135%);
-  -webkit-backdrop-filter: blur(20px) saturate(135%);
-}
-
-.welcome-float-card svg {
-  color: var(--ice);
-}
-
-.welcome-float-card div span {
-  display: block;
-  color: rgba(222,235,248,.36);
-  font-family: "SF Mono", monospace;
-  font-size: 9.5px;
-  letter-spacing: .12em;
-}
-
-.welcome-float-card div strong {
-  display: block;
-  margin-top: 2px;
-  font-size: 12.5px;
-  font-weight: 620;
-}
-
-.welcome-float-card-a {
-  top: 16%;
-  right: 1%;
-}
-
-.welcome-float-card-b {
-  bottom: 19%;
-  left: 0;
-}
-
-.signal-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--ice);
-  box-shadow: 0 0 0 5px rgba(203,231,255,.08), 0 0 22px rgba(141,201,255,.55);
-}
-
-.welcome-footer {
-  position: absolute;
-  z-index: 4;
-  right: clamp(28px, 4.2vw, 68px);
-  bottom: 26px;
-  left: clamp(28px, 4.2vw, 68px);
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  color: rgba(216,229,241,.62);
-  font-family: "SF Mono", monospace;
-  font-size: 9.5px;
-  letter-spacing: .11em;
-}
-
-.welcome-footer-line {
-  height: 1px;
-  flex: 1;
-  background: linear-gradient(90deg, rgba(255,255,255,.12), rgba(255,255,255,.02));
-}
-
 .welcome-exit {
   position: fixed;
   z-index: 20;
@@ -527,16 +369,10 @@
 
 .welcome-page.is-leaving .welcome-copy,
 .welcome-page.is-leaving .welcome-visual,
-.welcome-page.is-leaving .welcome-header,
-.welcome-page.is-leaving .welcome-footer {
+.welcome-page.is-leaving .welcome-header {
   transition: opacity .45s ease, filter .45s ease;
   opacity: 0;
   filter: blur(8px);
-}
-
-@keyframes welcome-status-pulse {
-  0%, 100% { opacity: .68; transform: scale(.88); }
-  50% { opacity: 1; transform: scale(1); }
 }
 
 @keyframes welcome-core-breathe {
@@ -566,7 +402,6 @@
 @media (max-width: 860px) {
   .welcome-page { overflow: auto; }
   .welcome-header { padding-top: 22px; }
-  .welcome-status span { display: none; }
   .welcome-main {
     grid-template-columns: 1fr;
     min-height: auto;
@@ -578,10 +413,6 @@
   .welcome-copy h1 { font-size: clamp(45px, 10.8vw, 72px); }
   .welcome-visual { min-height: 500px; }
   .welcome-3d-shell { width: min(88vw, 520px); }
-  .welcome-float-card-a { right: 2%; }
-  .welcome-float-card-b { left: 2%; }
-  .welcome-footer { position: relative; right: auto; bottom: auto; left: auto; margin: 0 28px 24px; }
-  .welcome-footer span:last-child { display: none; }
 }
 
 @media (max-width: 640px) {
@@ -592,7 +423,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .welcome-status i,
   .welcome-core-glow,
   .welcome-orbit { animation: none; }
   .welcome-enter::before { display: none; }
