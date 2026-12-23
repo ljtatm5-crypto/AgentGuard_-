@@ -77,7 +77,7 @@ export default function ReportsPage() {
     if (pollingStopped) return
     pollStartedRef.current ??= Date.now()
     const timer = window.setInterval(() => {
-      if (Date.now() - (pollStartedRef.current ?? Date.now()) > 600_000) {
+      if (Date.now() - (pollStartedRef.current ?? Date.now()) > 1_200_000) {
         setPollingStopped(true)
         return
       }
@@ -85,7 +85,7 @@ export default function ReportsPage() {
         runsFreshRef.current = true
         retryRuns()
       }
-    }, 3000)
+    }, 5000)
     return () => window.clearInterval(timer)
   }, [polling, pollingStopped, retryRuns])
   useEffect(() => {

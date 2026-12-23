@@ -107,7 +107,7 @@ export default function RunsPage() {
     if (pollTimeout) return
     const startedAt = Date.now()
     const timer = window.setInterval(() => {
-      if (Date.now() - startedAt > 600_000) {
+      if (Date.now() - startedAt > 1_200_000) {
         window.clearInterval(timer)
         setPollTimeout(true)
         return
@@ -116,7 +116,7 @@ export default function RunsPage() {
         runsRefreshRef.current = true
         retryRuns()
       }
-    }, 3000)
+    }, 5000)
     return () => window.clearInterval(timer)
   }, [polling, pollTimeout, retryRuns])
   const detail = useAsync(
