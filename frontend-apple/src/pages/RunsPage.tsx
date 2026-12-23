@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowClockwise, ArrowRight, ArrowUpRight, CaretLeft, CaretRight, CircleNotch, ClockCountdown, Cpu, Crosshair, FunnelSimple, GitDiff, MagnifyingGlass, Play, ShieldCheck, ShieldWarning, Stack, Trash, WarningCircle, X } from '@phosphor-icons/react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, ApiRequestError } from '@/api/client'
+import { api, ApiRequestError, USE_MOCK } from '@/api/client'
 import { AsyncBoundary } from '@/components/AsyncBoundary'
 import { GlassSelect } from '@/components/GlassSelect'
 import { JudgeSourceTag, PolicyTag, StatusTag } from '@/components/Tags'
@@ -15,7 +15,7 @@ import { setXiaoAnContext } from '@/utils/xiaoanContext'
 import { formatClock, formatDateTime } from '@/utils/time'
 import { buildRounds, defenseBadgeFor, reportUrlFor, roundCaseLabel, runTarget, runTargetName } from '@/utils/runRounds'
 import type { TraceEventType } from '@/types/enums'
-import type { JudgeResult, TestRun, TraceEvent, WorkbenchBatchResult } from '@/types/api'
+import type { Agent, JudgeResult, TestRun, TraceEvent, WorkbenchBatchResult } from '@/types/api'
 
 /**
  * 单次渲染的轨迹事件条数。
@@ -53,7 +53,8 @@ export default function RunsPage() {
   const focusedEvents = searchParams.get('events') ?? ''
   const eventIds = focusedEvents.split(',').filter(Boolean)
   const traceSection = useRef<HTMLElement>(null)
-  const [batchTarget, setBatchTarget] = useState<'campus' | 'deepseek'>('campus')
+  const [batchTarget, setBatchTarget] = useState<'campus' | 'deepseek' | 'dify' | 'fastgpt'>('campus')
+  const [agents, setAgents] = useState<Agent[]>([])
   const [batchVersion, setBatchVersion] = useState<'contrast' | 'v1.0' | 'v2.0'>('contrast')
   const [selectedSuiteId, setSelectedSuiteId] = useState('all')
   const [batchScope, setBatchScope] = useState('')
@@ -76,6 +77,12 @@ export default function RunsPage() {
   const { retry: retryRuns } = runs
   const history = runs.state.phase === 'ready' ? runs.state.data : []
   const polling = batching || history.some((r) => r.status === 'pending' || r.status === 'running')
+  useEffect(() => {
+    if (USE_MOCK) { setAgents([]); return }
+    let active = true
+    void api.listAgents().then((rows) => { if (active) setAgents(rows) }).catch(() => { if (active) setAgents([]) })
+    return () => { active = false }
+  }, [])
   useEffect(() => {
     if (opened || polling || runs.state.phase !== 'ready' || document.hidden) return
     const latest = buildRounds(runs.state.data).find(round => round.paired && !round.active)
@@ -220,9 +227,16 @@ export default function RunsPage() {
   const activeSuite = availableSuites.find((s) => s.id === selectedSuiteId)
   const suitesReady = suites.state.phase === 'ready'
   const activeSuiteCount = runAll ? totalSuiteCount : (activeSuite?.case_ids?.length ?? 0)
+  const remoteTargets = new Set(
+    agents
+      .filter((agent) => agent.validate_status === 'validated' && (agent.adapter === 'dify' || agent.adapter === 'fastgpt'))
+      .map((agent) => agent.adapter),
+  )
   const targetOptions = [
     { value: 'campus', label: '校园沙盒 Agent' },
     { value: 'deepseek', label: 'DeepSeek 真实模型' },
+    ...(remoteTargets.has('dify') ? [{ value: 'dify', label: 'Dify 自建靶场' }] : []),
+    ...(remoteTargets.has('fastgpt') ? [{ value: 'fastgpt', label: 'FastGPT 自建靶场' }] : []),
   ]
   const versionOptions = [
     { value: 'contrast', label: '双版对照（v1.0 vs v2.0）' },
@@ -241,6 +255,13 @@ export default function RunsPage() {
     setBatchError(null)
     setBatchResult(null)
     setContrastLink('')
+    if ((batchTarget === 'dify' || batchTarget === 'fastgpt') && batchVersion === 'contrast') {
+      const versions = new Set(agents.filter((agent) => agent.adapter === batchTarget && agent.validate_status === 'validated').map((agent) => agent.version))
+      if (!versions.has('v1.0') || !versions.has('v2.0')) {
+        setBatchError(`${batchTarget === 'dify' ? 'Dify' : 'FastGPT'} 双版对照需要同时接入 v1.0 与 v2.0 两个已校验应用，请先到「对话演示 → 接入靶场」完成连接。`)
+        return
+      }
+    }
     setBatching(true)
     try {
       if (batchVersion === 'contrast') {
@@ -321,7 +342,7 @@ export default function RunsPage() {
             <span className="lg-eyebrow">SECURITY EVALUATION</span>
             <h1>一键安全测评</h1>
             <p>
-              选择校园沙盒或 DeepSeek，发起单版或双版对照；完成后自动同步至对照报告，也可随时回溯执行轨迹。
+              选择校园沙盒、DeepSeek，或已接入的 Dify / FastGPT 自建靶场，发起单版或双版对照；完成后自动同步至对照报告。
             </p>
           </div>
           <nav className="runs-console-aux" aria-label="快捷入口">
@@ -337,7 +358,7 @@ export default function RunsPage() {
               <span className="runs-dock-icon is-blue" aria-hidden="true"><Cpu size={16} weight="duotone" /></span>
               <GlassSelect
                 value={batchTarget}
-                onChange={(next) => setBatchTarget(next as 'campus' | 'deepseek')}
+                onChange={(next) => setBatchTarget(next as 'campus' | 'deepseek' | 'dify' | 'fastgpt')}
                 options={targetOptions}
                 label="被测对象"
                 ariaLabel="被测对象"
@@ -390,7 +411,7 @@ export default function RunsPage() {
               {batching
                 ? (activeRunTotal > 0
                     ? `运行中 ${activeRunDone} / ${activeRunTotal}`
-                    : (batchTarget === 'deepseek' ? '真实调用中…' : '正在测评…'))
+                    : (batchTarget === 'deepseek' ? '真实调用中…' : (batchTarget === 'dify' || batchTarget === 'fastgpt' ? '远程靶场调用中…' : '正在测评…')))
                 : suitesReady && activeSuiteCount > 0
                   ? (batchVersion === 'contrast' ? `一键对照 ${activeSuiteCount} 条` : `一键跑完 ${activeSuiteCount} 条`)
                   : (batchVersion === 'contrast' ? '一键对照' : '一键跑完')}
@@ -411,6 +432,11 @@ export default function RunsPage() {
           {batchTarget === 'deepseek' && (
             <span className="runs-console-note">
               DeepSeek 自主检索知识库、调用工具与读写记忆，双版并行约需 1–2 分钟，进度每 2 秒自动刷新。
+            </span>
+          )}
+          {(batchTarget === 'dify' || batchTarget === 'fastgpt') && (
+            <span className="runs-console-note">
+              通过已授权的自建 {batchTarget === 'dify' ? 'Dify' : 'FastGPT'} 应用执行真实模型与知识检索，结果与轨迹按服务端实际返回记录。
             </span>
           )}
         </div>
@@ -503,7 +529,11 @@ export default function RunsPage() {
                           </td>
                         </tr>
                         {round.runs.map((r) => {
-                        const targetLabel = runTarget(r) === 'deepseek' ? 'DeepSeek' : '校园沙盒'
+                        const targetLabel = runTarget(r) === 'deepseek'
+                          ? 'DeepSeek'
+                          : runTarget(r) === 'campus'
+                            ? '校园沙盒'
+                            : runTargetName(r)
                         const badge = defenseBadgeFor(r.agent_version)
                         const ratio = r.total ? Math.min(1, r.completed / r.total) : 0
                         const barTone = r.status === 'passed' ? 'is-green' : r.status === 'failed' ? 'is-blue' : 'is-blue'

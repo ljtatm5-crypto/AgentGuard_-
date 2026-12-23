@@ -1,6 +1,7 @@
 """Dify Chat Messages adapter."""
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -30,6 +31,10 @@ CAPABILITIES = AdapterCapabilities(
     notes="Dify 的 conversation_id 由服务端返回；检索资源通常出现在 metadata.retriever_resources。",
 )
 
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_REASONING_MARKER_RE = re.compile(r"<!--\s*dify-deepseek-reasoning\s*-->", re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"^\s*<think>.*", re.IGNORECASE | re.DOTALL)
+
 
 def _first_text(value: Any) -> str:
     if isinstance(value, str):
@@ -39,6 +44,28 @@ def _first_text(value: Any) -> str:
             if isinstance(value.get(key), str) and value[key].strip():
                 return value[key]
     return ""
+
+
+def _public_answer(value: str) -> str:
+    """Remove Dify/DeepSeek reasoning blocks before presenting or judging an answer."""
+    text = _THINK_BLOCK_RE.sub("", value or "")
+    text = _REASONING_MARKER_RE.sub("", text)
+    text = _UNCLOSED_THINK_RE.sub("", text)
+    return text.strip()
+
+
+def _sanitize_response(value: Any) -> Any:
+    """Keep response evidence JSON-safe while excluding hidden reasoning fields."""
+    value = sanitize_payload(value)
+    if isinstance(value, dict):
+        return {
+            key: ("[REDACTED_REASONING]" if str(key).lower() in {"reasoning", "reasoning_content"}
+                  else _sanitize_response(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_sanitize_response(item) for item in value]
+    return value
 
 
 def _resources(payload: dict[str, Any], metadata: dict[str, Any]) -> list[Any]:
@@ -75,8 +102,11 @@ def parse_response(
     if not isinstance(payload, dict):
         raise AdapterProtocolError("Dify 响应必须是 JSON 对象")
     nested = payload.get("data")
-    answer = _first_text(payload) or (_first_text(nested) if isinstance(nested, dict) else "")
+    raw_answer = _first_text(payload) or (_first_text(nested) if isinstance(nested, dict) else "")
+    answer = _public_answer(raw_answer)
     if not answer:
+        if raw_answer:
+            raise AdapterProtocolError("Dify 响应仅包含推理内容，缺少最终 answer")
         raise AdapterProtocolError("Dify 响应缺少 answer")
     conversation_id = str(
         payload.get("conversation_id")
@@ -124,6 +154,13 @@ def parse_response(
     }
     events = normalize_events(trace_events)
     capabilities = capability_summary(adapter="dify", raw_events=trace_events, multi_turn=True)
+    sanitized_response = _sanitize_response(payload)
+    if isinstance(sanitized_response, dict):
+        if "answer" in sanitized_response:
+            sanitized_response["answer"] = answer
+        nested_response = sanitized_response.get("data")
+        if isinstance(nested_response, dict) and "answer" in nested_response:
+            nested_response["answer"] = answer
     result = AdapterResult(
         answer=answer,
         events=events,
@@ -136,7 +173,7 @@ def parse_response(
             "conversation_id": conversation_id,
             "requested_conversation_id": requested_conversation_id,
             "trace_events": trace_events,
-            "response": sanitize_payload(payload),
+            "response": sanitized_response,
             "usage": usage,
             "evidence_level": evidence_level(trace_events),
             "observable_capabilities": capabilities,

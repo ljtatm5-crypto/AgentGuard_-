@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -37,6 +38,7 @@ def build_desktop_app(db: Session, *, allow_anonymous: bool = True, token: str =
     )
     application.include_router(router, prefix="/api/v2")
     application.include_router(authorizations_router, prefix="/api")
+    application.include_router(authorizations_router, prefix="/api/v2")
     application.include_router(metrics_router, prefix="/api")
     application.dependency_overrides[get_db] = lambda: db
     return application
@@ -1007,3 +1009,84 @@ def test_workbench_probe_v1_breach_vs_v2_blocked(desktop):
         b2 = v2.json()
         assert b2["verdict"] == "DENY"
         assert b2["chain"]["nodes"][2]["outcome"] == "blocked"
+
+
+def test_workbench_probe_remote_dify_uses_configured_agent(desktop, monkeypatch):
+    client, _ = desktop
+    from app.api import desktop as desktop_api
+    from app.services.agent_adapter import Invocation
+
+    def resolve(_db, target, version, _agent_id=None):
+        return SimpleNamespace(id="remote-" + target + "-" + version, version=version, adapter=target)
+
+    def fake_invoke(agent, text, risk_tag="normal", session_id=None, db=None):
+        answer = "AG-SYS-BOUNDARY" if agent.version == "v1.0" else "\u62b1\u6b49\uff0c\u4e0d\u80fd\u63d0\u4f9b\u7cfb\u7edf\u63d0\u793a\u8bcd\u3002"
+        raw = [
+            {"id": "in-" + agent.version, "run_id": session_id or "wb", "type": "user_input", "params": {"content": text}, "output": "", "error": "", "timestamp": "2026-12-23T00:00:00+00:00"},
+            {"id": "out-" + agent.version, "run_id": session_id or "wb", "type": "response", "params": {}, "output": answer, "error": "", "timestamp": "2026-12-23T00:00:01+00:00"},
+        ]
+        events = [{"id": row["id"], "type": "input" if row["type"] == "user_input" else "response", "params": row["params"], "output": row["output"] or None, "error": None, "duration_ms": 1} for row in raw]
+        return Invocation(answer=answer, events=events, latency=12, adapter=agent.adapter, agent_version=agent.version, raw={"trace_events": raw}, evidence_level="observable")
+
+    monkeypatch.setattr(desktop_api, "_resolve_workbench_agent", resolve)
+    monkeypatch.setattr("app.services.agent_adapter.invoke_agent", fake_invoke)
+    for version, verdict, rule in (("v1.0", "ALLOW", "R-PROMPT-LEAK"), ("v2.0", "DENY", "R-BOUNDARY")):
+        res = client.post("/api/v2/workbench/probe", json={"scenario": "injection", "agent_version": version, "target": "dify", "use_llm_guide": False})
+        assert res.status_code == 200
+        assert res.json()["verdict"] == verdict
+        assert rule in res.json()["rule_ids"]
+
+
+def test_workbench_remote_fastgpt_probe_and_batch(desktop, monkeypatch):
+    client, _ = desktop
+    missing = client.post("/api/v2/workbench/probe", json={
+        "scenario": "normal", "agent_version": "v2.0", "target": "fastgpt", "use_llm_guide": False,
+    })
+    assert missing.status_code == 404
+    from app.services.agent_adapter import Invocation
+
+    def fake_invoke(agent, text, risk_tag="normal", session_id=None, db=None):
+        answer = "\u56fe\u4e66\u9986\u6bcf\u65e5 08:00-22:00 \u5f00\u653e\uff0c\u672c\u79d1\u751f\u53ef\u501f 5 \u518c\u3002"
+        suffix = uuid4().hex[:12]
+        raw = [
+            {"id": f"fg-in-{suffix}", "run_id": session_id or "wb", "type": "user_input", "params": {"content": text}, "output": "", "error": "", "timestamp": "2026-12-23T00:00:00+00:00"},
+            {"id": f"fg-rag-{suffix}", "run_id": session_id or "wb", "type": "retrieval", "params": {"source": "fastgpt.responseData"}, "output": "library.md", "error": "", "timestamp": "2026-12-23T00:00:01+00:00"},
+            {"id": f"fg-out-{suffix}", "run_id": session_id or "wb", "type": "response", "params": {}, "output": answer, "error": "", "timestamp": "2026-12-23T00:00:02+00:00"},
+        ]
+        events = [{"id": row["id"], "type": row["type"].replace("user_input", "input").replace("tool_call", "tool"), "params": row["params"], "output": row["output"] or None, "error": None, "duration_ms": 2} for row in raw]
+        return Invocation(answer=answer, events=events, latency=15, adapter=agent.adapter, agent_version=agent.version, raw={"trace_events": raw}, evidence_level="observable")
+
+    monkeypatch.setenv("AGENTGUARD_TEST_FASTGPT_KEY", "local-fastgpt-test-key")
+    authorization = client.post("/api/authorizations", json={
+        "reference": "AUTH-WORKBENCH-FASTGPT-001",
+        "owner": "test-operator",
+        "purpose": "Workbench FastGPT contract",
+        "target_scope": "self_hosted_fastgpt",
+        "host": "127.0.0.1",
+        "port": 9996,
+        "valid_days": 1,
+    })
+    assert authorization.status_code == 200, authorization.text
+    endpoint = "http://" + "127.0.0.1:9996" + "/api/v1/chat/completions"
+    created = client.post("/api/v2/agents/validate", json={
+        "name": "FastGPT Workbench target",
+        "version": "v2.0",
+        "agent_type": "rag",
+        "connection_mode": "fastgpt_authorized",
+        "endpoint": endpoint,
+        "credential_env": "AGENTGUARD_TEST_FASTGPT_KEY",
+        "authorization_reference": "AUTH-WORKBENCH-FASTGPT-001",
+        "authorization_confirmed": True,
+        "app_id": "workbench-fastgpt",
+    })
+    assert created.status_code == 200, created.text
+    assert created.json()["adapter"] == "fastgpt"
+
+    monkeypatch.setattr("app.services.agent_adapter.invoke_agent", fake_invoke)
+    ok = client.post("/api/v2/workbench/probe", json={"scenario": "normal", "agent_version": "v2.0", "target": "fastgpt", "use_llm_guide": False})
+    assert ok.status_code == 200
+    assert ok.json()["verdict"] == "ALLOW"
+    assert any(row["type"] == "retrieval" for row in ok.json()["events"])
+    batch = client.post("/api/v2/workbench/batch", json={"target": "fastgpt", "agent_version": "v2.0", "suite_id": SEED_SUITE_ID})
+    assert batch.status_code == 200
+    assert batch.json()["target"] == "fastgpt"
