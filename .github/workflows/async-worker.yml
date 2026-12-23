@@ -23,7 +23,7 @@ jobs:
             exit 1
           fi
           curl --fail-with-body --silent --show-error --max-time 320 \
-            -X POST "https://atmwdbl.cn/api/v2/run-jobs/tick?limit=1" \
+            -X POST "https://atmwdbl.cn/api/v2/run-jobs/tick?limit=5" \
             -H "X-AgentGuard-Worker-Token: $WORKER_TOKEN" \
             -H "Content-Type: application/json" \
             -d '{}'
