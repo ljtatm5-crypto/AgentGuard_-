@@ -24,11 +24,29 @@ export interface ApiError {
 
 /** 授权范围 —— B 的红线：只允许自建靶场或已明确授权的内部环境 */
 export interface AuthorizedScope {
-  /** internal_mock = 团队自建靶场；internal_authorized = 已获书面授权的内部环境 */
-  target_type: 'internal_mock' | 'internal_authorized'
-  /** 是否允许外网目标 —— 恒为 false，页面据此做展示约束 */
-  external_target_allowed: false
+  /** internal_mock = 本地沙盒；internal_authorized = 授权内网；authorized_cloud = 服务端白名单云靶场 */
+  target_type: 'internal_mock' | 'internal_authorized' | 'authorized_cloud'
+  /** 只有服务端精确白名单中的官方云端靶场为 true */
+  external_target_allowed: boolean
   note: string
+}
+
+export interface AuthorizationRecord {
+  id: string
+  reference: string
+  owner: string
+  purpose: string
+  target_scope: 'self_hosted_dify' | 'self_hosted_fastgpt' | 'authorized_external'
+  host: string
+  port: number
+  agent_id: string | null
+  evidence: string
+  effective_from: string | null
+  expires_at: string | null
+  revoked_at: string | null
+  revoke_reason: string | null
+  created_at: string | null
+  active: boolean
 }
 
 /** Agent 资产对象 */

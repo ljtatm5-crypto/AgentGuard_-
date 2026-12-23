@@ -2,6 +2,7 @@ import type { ZodType } from 'zod'
 import type {
   Agent,
   ApiError,
+  AuthorizationRecord,
   AssistantChatResponse,
   AssistantContext,
   AssistantDiagnosis,
@@ -284,6 +285,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  listAuthorizations: () =>
+    request<{ items: AuthorizationRecord[] }>('/authorizations', schemas.authorizations),
+  createAuthorization: (payload: {
+    reference: string
+    owner: string
+    purpose: string
+    target_scope: 'self_hosted_dify' | 'self_hosted_fastgpt' | 'authorized_external'
+    host: string
+    port: number
+    agent_id?: string
+    evidence?: string
+    valid_days?: number
+  }) =>
+    request<AuthorizationRecord>('/authorizations', schemas.authorization, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   /* ---------------- 测试集与用例（A 提供） ---------------- */
   listSuites: () => request<TestSuite[]>('/test-suites', schemas.suites),
@@ -387,7 +405,8 @@ export const api = {
     message: string
     scenario?: string | null
     agent_version?: 'v1.0' | 'v2.0'
-    target?: 'campus' | 'deepseek'
+    target?: 'campus' | 'deepseek' | 'dify' | 'fastgpt'
+    agent_id?: string
     use_llm_guide?: boolean
   }) =>
     request<WorkbenchProbe>('/workbench/probe', schemas.workbenchProbe, {
@@ -399,7 +418,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  workbenchBatch: (payload: { contrast_id?: string; agent_version?: 'v1.0' | 'v2.0'; suite_id?: string; target?: 'campus' | 'deepseek' } = {}) =>
+  workbenchBatch: (payload: {
+    contrast_id?: string
+    agent_version?: 'v1.0' | 'v2.0'
+    suite_id?: string
+    target?: 'campus' | 'deepseek' | 'dify' | 'fastgpt'
+    agent_id?: string
+  } = {}) =>
     request<WorkbenchBatchResult>('/workbench/batch', schemas.workbenchBatch, {
       method: 'POST',
       body: JSON.stringify(payload),

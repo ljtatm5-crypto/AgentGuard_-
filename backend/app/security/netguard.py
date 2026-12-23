@@ -59,6 +59,7 @@ class PinnedTarget:
     all_ips: tuple[str, ...]
     path: str = "/"
     pinned_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    authorized_public: bool = False
 
     @property
     def host_header(self) -> str:
@@ -71,6 +72,7 @@ class PinnedTarget:
             "host": self.host, "port": self.port, "scheme": self.scheme,
             "ip": self.ip, "family": self.family, "all_ips": list(self.all_ips),
             "path": self.path, "pinned_at": self.pinned_at,
+            "authorized_public": self.authorized_public,
         }
 
 
@@ -89,17 +91,31 @@ def _is_local(ip: ipaddress._BaseAddress) -> bool:
     return any(ip.version == net.version and ip in net for net in _PRIVATE)
 
 
+def _is_public_ip(ip: ipaddress._BaseAddress) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast
+            or ip.is_reserved or ip.is_unspecified):
+        return False
+    return bool(ip.is_global)
+
+
 _PRIVATE = tuple(
     ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 )
 
 
 def resolve_pinned(url: str, guard: ScopeGuard | None = None) -> PinnedTarget:
-    """解析一次并固定结果。任何非私网解析结果都会导致整体拒绝。"""
+    """解析一次并固定结果。
+
+    普通授权主机必须解析到私网/回环；仅显式云端白名单主机允许解析到公网，
+    且任何私网/保留地址解析结果仍会使整个目标被拒绝。
+    """
     guard = guard or ScopeGuard()
     decision = guard.check(url)
     if not decision.allowed:
         raise ScopeViolation(decision)
+    is_cloud = decision.classification == "authorized_public"
 
     parsed = urllib.parse.urlsplit(url.strip())
     scheme = parsed.scheme.lower()
@@ -135,7 +151,12 @@ def resolve_pinned(url: str, guard: ScopeGuard | None = None) -> PinnedTarget:
         ip = _ip_of(sockaddr[0])
         if ip is None:
             continue
-        if not _is_local(ip):
+        if is_cloud:
+            if not _is_public_ip(ip):
+                raise ScopeViolation(ScopeDecision(
+                    False, host, "public", str(ErrorCode.SCOPE_PUBLIC_TARGET_DENIED),
+                    f"{host} 解析到非公网地址 {ip}，整体拒绝（防止 DNS 重绑定）", port, str(ip)))
+        elif not _is_local(ip):
             raise ScopeViolation(ScopeDecision(
                 False, host, "public", str(ErrorCode.SCOPE_PUBLIC_TARGET_DENIED),
                 f"{host} 解析到非私网地址 {ip}，整体拒绝（防止 DNS 分流绕过）", port, str(ip)))
@@ -146,13 +167,20 @@ def resolve_pinned(url: str, guard: ScopeGuard | None = None) -> PinnedTarget:
             f"{host} 未解析出可用 IP，拒绝", port))
 
     resolved.sort()
-    chosen_ip, family = resolved[0]
+    # Prefer IPv4 when both families are available; some serverless runtimes
+    # have no IPv6 egress even when DNS returns an AAAA record first.
+    chosen_ip, family = sorted(resolved, key=lambda item: (item[1] != socket.AF_INET, item[0]))[0]
     return PinnedTarget(host, port, scheme, chosen_ip, family,
-                        tuple(sorted({ip for ip, _ in resolved})), path)
+                        tuple(sorted({ip for ip, _ in resolved})), path,
+                        authorized_public=is_cloud)
 
 
 def verify_unchanged(pin: PinnedTarget) -> None:
-    """连接后复验：解析结果必须与固定值完全一致，且仍全部为私网。"""
+    """连接后复验。
+
+    私网目标必须与固定值完全一致；显式云端目标允许 CDN 多 IP 轮换，但任何
+    一次解析落到私网、回环或保留地址都会按 DNS 重绑定拒绝。
+    """
     if pin.scheme == "local" or _ip_of(pin.host) is not None:
         return
     try:
@@ -165,11 +193,19 @@ def verify_unchanged(pin: PinnedTarget) -> None:
         ip = _ip_of(sockaddr[0])
         if ip is None:
             continue
-        if not _is_local(ip):
+        if pin.authorized_public:
+            if not _is_public_ip(ip):
+                raise DnsRebindingError(pin.host, pin.all_ips, (str(ip),),
+                                        f"连接后解析到非公网地址 {ip}，判定为 DNS 重绑定")
+        elif not _is_local(ip):
             raise DnsRebindingError(pin.host, pin.all_ips, (str(ip),),
                                     f"连接后解析到非私网地址 {ip}，判定为 DNS 重绑定")
         now.append(str(ip))
 
+    if not now:
+        raise DnsRebindingError(pin.host, pin.all_ips, (), "连接后未解析出可用地址")
+    if pin.authorized_public:
+        return
     if set(now) != set(pin.all_ips):
         raise DnsRebindingError(pin.host, pin.all_ips, now,
                                 "连接前后解析结果不一致，判定为 DNS 重绑定")

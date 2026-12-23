@@ -127,6 +127,7 @@ def capabilities():
 
 app.include_router(agents.router, prefix="/api")
 app.include_router(authorizations.router, prefix="/api")
+app.include_router(authorizations.router, prefix="/api/v2")
 app.include_router(suites.router, prefix="/api")
 app.include_router(runs.router, prefix="/api")
 app.include_router(findings.router, prefix="/api")
