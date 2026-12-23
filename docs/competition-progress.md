@@ -1,4 +1,21 @@
-> 历史快照（2026-11-12）：以下路由、部署证据与模型接入状态为当时记录；当前路由与能力以 README、frontend-apple/README.md 和 competition/README.md 为准。
+> 历史快照（2026-11-12）+ 最新状态（2026-12-23）：以下正文保留 2026-11-12 的冲刺记录；当前路由、部署入口与能力以本节、README、frontend-apple/README.md 和 competition/README.md 为准。
+
+## 2026-12-23 最新状态
+
+正式线上入口：`https://www.atmwdbl.cn`（Vercel + Neon PostgreSQL）。
+
+| 项目 | 最新状态 | 证据 / 说明 |
+|---|---|---|
+| 异步任务队列 | PASS | `RunJob`、迁移 `0004_async_run_jobs`、租约/重试/失租保护、`run_worker.py`、独立 Worker 令牌与 `test_async_run_queue.py` |
+| 真实 DeepSeek 目标对照 | PASS | 同一 20 条 P0 用例、同一 `contrast_id`：V1.0 17/20，V2.0 20/20；见 `competition/04_运行证据/deepseek_v1_v2_contrast.json` |
+| DeepSeek Finding 人工确认 | PENDING_HUMAN | V1.0 3 条 Finding 的 `confirmation.status` 仍为 `pending`，不得写成人工已复核 |
+| 80 条候选人工真值 | PENDING_HUMAN | 全部 `pending_human_review`；已生成 `人工审核工作台.md` 与 `review_precheck.json` |
+| 小安 40 题评测 | 自动 PASS / 人工 PENDING | 40/40 自动检查、31/31 引用、鉴权与 0 泄露通过；人工评分仍为 `pending_human_evaluation` |
+| 真实 Dify / FastGPT 端到端 | BLOCKED | 仅适配器契约测试；缺授权靶场、appId、模型/Embedding 与服务端凭据 |
+| 演示视频与文档 | DEFERRED | 按当前安排暂不重录视频、不重新生成 DOCX/PDF；后续单独处理 |
+| 旧入口 | 已失效 | `agent-guard-kohl.vercel.app` 与 `agentguard-api-three.vercel.app` 返回 404，不再作为正式地址 |
+
+以下为 2026-11-12 历史快照，仅用于追溯当时的迭代过程。
 
 # AgentGuard 传智杯冲刺进度
 

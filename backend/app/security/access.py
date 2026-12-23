@@ -34,6 +34,7 @@ PRIVATE_READ_PATTERNS = (
     re.compile(r"^/api/v2/test-suites/[^/]+/cases$"),
     re.compile(r"^/api/v2/runs/[^/]+(?:/trace)?$"),
     re.compile(r"^/api/v2/findings/[^/]+/chain$"),
+    re.compile(r"^/api/v2/run-jobs(?:/.*)?$"),
 )
 audit_logger = logging.getLogger("agentguard.audit")
 
@@ -132,6 +133,16 @@ def _principal(request: Request, settings: Settings) -> Principal | None:
     return Principal(subject=f"operator:{fingerprint}", role="operator")
 
 
+def _worker_principal(request: Request, settings: Settings) -> Principal | None:
+    """Authenticate the worker-only queue consumer with a separate credential."""
+    supplied = request.headers.get("x-agentguard-worker-token", "").strip()
+    expected = settings.worker_token.strip()
+    if not supplied or not expected or not hmac.compare_digest(supplied, expected):
+        return None
+    fingerprint = sha256(supplied.encode("utf-8")).hexdigest()[:12]
+    return Principal(subject=f"worker:{fingerprint}", role="worker")
+
+
 class WriteAccessMiddleware(BaseHTTPMiddleware):
     def __init__(
         self,
@@ -175,6 +186,15 @@ class WriteAccessMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             response.headers["X-Request-ID"] = request_id
             return response
+
+        if (
+            principal is None
+            and request.method == "POST"
+            and request.url.path == "/api/v2/run-jobs/process"
+        ):
+            principal = _worker_principal(request, settings)
+            if principal is not None:
+                request.state.principal = principal
 
         content_length = request.headers.get("content-length")
         if content_length:

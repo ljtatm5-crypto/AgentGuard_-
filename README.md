@@ -62,7 +62,7 @@ npm run dev
 `VITE_USE_MOCK=false`，Vite 会把 `/api` 代理到 `http://127.0.0.1:8000`。Mock 与真实后端统一使用
 `/api/v2` 契约。
 
-真实 API 模式下，公开摘要接口可匿名访问；原始轨迹、运行详情、攻击链、授权记录和写操作默认需要
+真实 API 模式下，公开摘要接口可匿名访问；原始轨迹、运行详情、异步队列状态、攻击链、授权记录和写操作默认需要
 `AGENTGUARD_WRITE_TOKEN`。点击右上角“操作员令牌”输入后，令牌只保存在当前标签页的 sessionStorage 中，不会写入项目文件。
 本地测试可显式设置 `AGENTGUARD_ALLOW_ANONYMOUS_WRITES=true`，生产环境禁止开启。
 
@@ -75,6 +75,19 @@ GitHub Pages 演示：<https://ljtatm5-crypto.github.io/AgentGuard_-/>
 ```powershell
 docker compose up --build
 ```
+
+## 异步任务队列
+
+默认同步执行受 `AGENTGUARD_MAX_CASES_PER_RUN` 限制。需要跑较大测试集或后台执行时，可开启
+`AGENTGUARD_ASYNC_RUNS=true`，或在 `POST /api/v2/runs` 中传入 `"async_mode": true`：
+
+1. 服务端冻结用例快照并写入 `run_jobs`（Alembic `0004_async_run_jobs`），立即返回 `pending`。
+2. 本地 Worker 直接消费数据库：`cd backend; uv run python scripts/run_worker.py --poll-seconds 3`。
+3. 或由外部调度器使用独立 `AGENTGUARD_WORKER_TOKEN` 调用 `POST /api/v2/run-jobs/process`。
+4. 使用 `GET /api/v2/run-jobs/{task_id}` 查看租约、重试次数与最终状态。
+
+队列支持任务认领、租约续期、失租保护、失败重试，以及重试耗尽后把未完成用例显式标记为
+`needs_review`，不会把中断任务伪装成通过。Worker 令牌与普通写操作令牌分离，仅用于队列消费。
 
 ## 第一条演示链路
 

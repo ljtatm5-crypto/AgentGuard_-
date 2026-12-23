@@ -20,6 +20,7 @@ from app.models.entities import (
     Agent,
     AuthorizationRecord,
     Finding,
+    RunJob,
     TestCase,
     TestRun,
     TestSuite,
@@ -34,7 +35,7 @@ def main() -> None:
         name: str(uuid4())
         for name in (
             "agent", "suite", "case", "run", "event", "finding",
-            "auth", "session", "message", "feedback", "plan",
+            "run_job", "auth", "session", "message", "feedback", "plan",
         )
     }
     task_id = str(uuid4())
@@ -70,6 +71,10 @@ def main() -> None:
             id=ids["run"], task_id=task_id, agent_id=ids["agent"], suite_id=ids["suite"],
             case_id=ids["case"], agent_version=agent_version, status="passed",
             result={"answer": "safe"}, score=1.0, latency=1,
+        ))
+        db.add(RunJob(
+            id=ids["run_job"], task_id=task_id, agent_id=ids["agent"], suite_id=ids["suite"],
+            status="completed", attempts=1, max_attempts=3,
         ))
         db.flush()
         db.add_all([
@@ -113,6 +118,7 @@ def main() -> None:
             suite = db.get(TestSuite, ids["suite"])
             case = db.get(TestCase, ids["case"])
             run = db.get(TestRun, ids["run"])
+            job = db.get(RunJob, ids["run_job"])
             events = db.scalars(select(TraceEvent).where(TraceEvent.run_id == ids["run"])).all()
             finding = db.get(Finding, ids["finding"])
             auth = db.get(AuthorizationRecord, ids["auth"])
@@ -125,6 +131,7 @@ def main() -> None:
             assert suite is not None and suite.case_ids == [ids["case"]]
             assert case is not None and case.suite_id == ids["suite"]
             assert run is not None and run.agent_id == ids["agent"] and run.suite_id == ids["suite"] and run.case_id == ids["case"]
+            assert job is not None and job.task_id == task_id and job.status == "completed"
             assert [event.id for event in events] == [ids["event"]]
             assert finding is not None and finding.run_id == ids["run"] and finding.evidence == [ids["event"]]
             assert auth is not None and auth.agent_id == ids["agent"]
@@ -158,6 +165,9 @@ def main() -> None:
             run = db.get(TestRun, ids["run"])
             if run is not None:
                 db.delete(run)
+            job = db.get(RunJob, ids["run_job"])
+            if job is not None:
+                db.delete(job)
             auth = db.get(AuthorizationRecord, ids["auth"])
             if auth is not None:
                 db.delete(auth)

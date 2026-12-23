@@ -109,8 +109,13 @@ class Settings(BaseSettings):
     max_request_bytes: int = 1_048_576
     max_cases_per_run: int = 40
     # Campus runs commit in batches; DeepSeek runs commit one case at a time
-    # inside desktop.py. Pending rows are still persisted before execution.
+    # inside run_execution.py. Pending rows are still persisted before execution.
     run_batch_size: int = 40
+    async_runs: bool = False
+    async_max_cases_per_run: int = 200
+    async_job_max_attempts: int = 3
+    async_job_lease_seconds: int = 180
+    worker_token: str = ""
     remote_request_timeout_seconds: float = 30.0
     audit_log_enabled: bool = True
     db_auto_create: bool = True

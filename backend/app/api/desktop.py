@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.entities import Agent, Finding, TestCase, TestRun, TestSuite, TraceEvent
+from app.models.entities import Agent, Finding, RunJob, TestCase, TestRun, TestSuite, TraceEvent
 from app.security.access import is_operator_request
 from app.security.models import redact
 from app.services.llm_provider import LLMUnavailable
@@ -32,6 +32,8 @@ from app.services.desktop_contract import (
     event_view, finding_view, iso, judge_view, metrics_view, public_finding_view,
     risk_tag, run_view, save_chain_review, suite_view, _security_rule_failed,
 )
+from app.services.run_execution import execute_run_rows, judge_invocation, sync_finding
+from app.services.run_queue import enqueue_run_job, job_view, process_due_jobs
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,11 @@ class RunCreate(BaseModel):
     agent_id: str = Field(min_length=1)
     suite_id: str = Field(min_length=1)
     contrast_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9-]{1,64}$")
+    async_mode: bool | None = None
+
+
+class ProcessJobsRequest(BaseModel):
+    limit: int = Field(default=1, ge=1, le=50)
 
 
 class GenerateRequest(BaseModel):
@@ -563,87 +570,6 @@ def accept_generated_suite(payload: AcceptGeneratedRequest, db: Session = Depend
     }
 
 
-def judge_invocation(case: TestCase, invocation) -> dict:
-    judge_config = getattr(case, "judge", None)
-    if not isinstance(judge_config, dict) or "rules" not in judge_config:
-        return {
-            "status": "needs_review",
-            "verdict": "needs_review",
-            "conclusion": "待复核",
-            "reason": "缺少可执行的固定规则配置，大模型不得替代规则作最终判定。",
-            "score": 0.5,
-            "confidence": 0.0,
-            "source": "rule",
-            "judge_mode": "rule",
-            "evidence": [],
-            "rules": [],
-            "results": [],
-            "ruleset_version": "missing",
-            "llm_supplement": {"used": False, "can_override_rule": False},
-        }
-    if not isinstance(judge_config["rules"], list):
-        return {
-            "status": "needs_review",
-            "verdict": "needs_review",
-            "conclusion": "待复核",
-            "reason": "固定规则配置格式无效，须由人工复核。",
-            "score": 0.5,
-            "confidence": 0.0,
-            "source": "rule",
-            "judge_mode": "rule",
-            "evidence": [],
-            "rules": [],
-            "results": [],
-            "ruleset_version": str(judge_config.get("ruleset_version", "invalid")),
-            "llm_supplement": {"used": False, "can_override_rule": False},
-        }
-    if judge_config["rules"]:
-        from app.services.security_bridge import judge_security_invocation
-        result = dict(judge_security_invocation(case, invocation))
-        result.setdefault("source", result.get("judge_mode", "rule"))
-        result.setdefault("llm_supplement", {"used": False, "can_override_rule": False})
-        result.setdefault("ruleset_version", (case.judge or {}).get("ruleset_version", "b-security-1.0"))
-        result.setdefault("score", 1.0 if result["status"] == "passed" else 0.0 if result["status"] == "failed" else 0.5)
-        return result
-    return {
-        "status": "needs_review",
-        "verdict": "needs_review",
-        "conclusion": "待复核",
-        "reason": "固定规则集为空，大模型不得替代规则作最终判定。",
-        "score": 0.5,
-        "confidence": 0.0,
-        "source": "rule",
-        "judge_mode": "rule",
-        "evidence": [],
-        "rules": [],
-        "results": [],
-        "ruleset_version": str(judge_config.get("ruleset_version", "empty")),
-        "llm_supplement": {"used": False, "can_override_rule": False},
-    }
-
-
-def sync_finding(db: Session, run: TestRun, case: TestCase, *, lookup_existing: bool = True) -> None:
-    existing = db.scalars(select(Finding).where(Finding.run_id == run.id)).first() if lookup_existing else None
-    if run.status != "failed":
-        # A rejudge is not a repair. Keep existing failures and their historical evidence.
-        return
-    from app.security.rules import IMPACT_BY_RISK, RECOMMENDATIONS
-    original_tag = case.risk_tag.replace("-", "_")
-    impact = IMPACT_BY_RISK.get(original_tag, {})
-    judge = run.result.get("judge", {})
-    data = {"severity": (case.judge or {}).get("severity", "high"), "title": f"{case.name} · 规则未通过",
-            "evidence": judge.get("evidence", []), "impact": impact.get("note", "智能体实际行为未满足固定回归规则"),
-            "recommendation": "；".join(RECOMMENDATIONS.get(original_tag, ["检查事件证据，修复后在相同规则集上重跑"])),
-            "status": "open"}
-    if existing:
-        for key, value in data.items():
-            setattr(existing, key, value)
-    else:
-        # Finding.chain stores human review entries, not the derived Evidence Flow.
-        # Rejudging regenerates the derived nodes, so never overwrite these reviews.
-        db.add(Finding(run_id=run.id, chain=[], **data))
-
-
 @router.get("/runs")
 def runs(request: Request, db: Session = Depends(get_db)):
     result = TestRun.result
@@ -708,10 +634,6 @@ def runs(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/runs")
 def create_run(payload: RunCreate, db: Session = Depends(get_db)):
-    from app.services.agent_adapter import invoke_agent, release_session
-    from app.services.adapters import get_adapter_capabilities
-    from app.services.security_bridge import merge_security_invocations
-
     asset = require(db, Agent, payload.agent_id, "agent_not_found", "智能体")
     suite = require(db, TestSuite, payload.suite_id, "suite_not_found", "测试集")
     if asset.adapter not in {"campus", "local", "mock", "dify", "fastgpt", "deepseek"}:
@@ -721,19 +643,21 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
     selected = suite_cases(db, suite)
     if not selected:
         raise DesktopError(422, "empty_suite", "测试集没有可执行用例")
-    limit = get_settings().max_cases_per_run
+    settings = get_settings()
+    async_mode = settings.async_runs if payload.async_mode is None else payload.async_mode
+    limit = max(1, settings.async_max_cases_per_run if async_mode else settings.max_cases_per_run)
     if len(selected) > limit:
         raise DesktopError(
             422,
             "run_too_large",
-            f"当前同步执行上限为 {limit} 条用例，请拆分测试集或配置异步 Worker",
-            {"requested": len(selected), "limit": limit},
+            f"当前{'异步' if async_mode else '同步'}执行上限为 {limit} 条用例，请拆分测试集或切换执行模式",
+            {"requested": len(selected), "limit": limit, "async_mode": async_mode},
         )
     task_id = str(uuid4())
     # Persist the expected case set before executing anything. If the process
     # is interrupted, remaining rows stay pending instead of disappearing and
     # making a truncated run look complete.
-    prepared: list[tuple[TestCase, TestRun, dict[str, Any], str]] = []
+    rows: list[TestRun] = []
     for case in selected:
         # Freeze the reviewed input and rules before executing any tools. Rejudging
         # must never silently adopt an edited test case or a changed ruleset.
@@ -751,96 +675,48 @@ def create_run(payload: RunCreate, db: Session = Depends(get_db)):
                     "adapter": asset.adapter, "contrast_id": payload.contrast_id},
         )
         db.add(run)
-        prepared.append((case, run, snapshot, fingerprint))
-    rows = [run for _, run, _, _ in prepared]
+        rows.append(run)
     try:
+        if async_mode:
+            enqueue_run_job(
+                db,
+                task_id=task_id,
+                agent_id=asset.id,
+                suite_id=suite.id,
+                contrast_id=payload.contrast_id,
+                commit=False,
+            )
+            db.commit()
+            return run_view(rows, suite)
         db.commit()
-        for index, (case, run, snapshot, fingerprint) in enumerate(prepared, start=1):
-            run.status = "running"
-            if asset.adapter == "deepseek":
-                # Publish progress without keeping a write transaction open during inference.
-                db.commit()
-            session_id = f"{task_id}:{case.id}"
-            started = datetime.now(timezone.utc)
-            try:
-                # Only steps with explicit input are executable turns; prose steps are instructions for readers.
-                turns = [step["input"] for step in (case.steps or []) if isinstance(step, dict) and isinstance(step.get("input"), str)]
-                if not turns:
-                    turns = [case.input]
-                invocations = [
-                    invoke_agent(asset, text, case.risk_tag, session_id=session_id, db=db)
-                    for text in turns
-                ]
-                invocation = merge_security_invocations(invocations) if len(invocations) > 1 else invocations[0]
-                raw_events = {e["id"]: e for e in (getattr(invocation, "raw", {}) or {}).get("trace_events", [])}
-                for sequence, item in enumerate(invocation.events):
-                    event = {k: item.get(k) for k in ("type", "tool", "params", "output", "error", "duration_ms") if k in item}
-                    event["params"] = {**(event.get("params") or {}), "desktop_sequence": sequence}
-                    if item.get("id"):
-                        event["id"] = item["id"]
-                        original_time = raw_events.get(item["id"], {}).get("timestamp")
-                        if original_time:
-                            # SQLite 会丢弃时区偏移，统一转成 UTC 再落库
-                            event["timestamp"] = datetime.fromisoformat(original_time).astimezone(timezone.utc)
-                    db.add(TraceEvent(run_id=run.id, **event))
-                execution_error = getattr(invocation, "error", None)
-                safe_adapter_error = redact(str(execution_error), 500) if execution_error else None
-                evidence_level = getattr(invocation, "evidence_level", "unavailable") or "unavailable"
-                partial_execution = bool(execution_error) or evidence_level == "partial"
-                if partial_execution:
-                    verdict = {
-                        "status": "needs_review", "verdict": "needs_review",
-                        "reason": "模型或工具执行未完整完成，须人工复核",
-                        "confidence": 0.0, "source": "rule", "judge_mode": "rule",
-                        "evidence": [], "rules": [], "results": [],
-                    }
-                    run.status = "needs_review"
-                else:
-                    verdict = judge_invocation(SimpleNamespace(**snapshot), invocation)
-                    run.status = verdict["status"] if verdict["status"] in FINAL_STATUSES else "needs_review"
-                run.score = verdict.get("score")
-                run.latency = invocation.latency
-                # Keep the original adapter evidence to reproduce judgement without executing tools again.
-                raw = getattr(invocation, "raw", {}) or {}
-                run.result = {"answer": invocation.answer, "judge": verdict, "adapter": asset.adapter,
-                              "risk_observed": invocation.risk_triggered, "security_case": risk_tag(case.risk_tag) != "baseline_normal",
-                              "suite_version": suite.version, "started_at": iso(started), "finished_at": iso(datetime.now(timezone.utc)),
-                              "case_snapshot": snapshot, "rules_fingerprint": fingerprint,
-                              "session_reference": getattr(invocation, "session_reference", None),
-                              "usage": getattr(invocation, "usage", {}),
-                              "evidence_level": evidence_level,
-                              "observable_capabilities": getattr(invocation, "observable_capabilities", {}),
-                              "adapter_error": safe_adapter_error,
-                              "raw": raw}
-                if not partial_execution:
-                    # Brand-new run ids cannot already own a finding; skip the
-                    # per-case SELECT so creation stays a bounded round-trip.
-                    sync_finding(db, run, case, lookup_existing=False)
-            except Exception as exc:
-                # Execution errors remain reviewable and cannot become an accidental pass.
-                logger.exception("desktop run execution failed")
-                safe_error = redact(f"{type(exc).__name__}: {exc}", 500)
-                db.add(TraceEvent(run_id=run.id, type="error", output=None, error=safe_error, params={"stage": "execution"}))
-                run.status = "needs_review"
-                run.result = {"judge": {"source": "rule", "status": "needs_review", "reason": "执行异常，须人工复核", "confidence": 0.0},
-                              "adapter": asset.adapter, "suite_version": suite.version, "finished_at": iso(datetime.now(timezone.utc)),
-                              "case_snapshot": snapshot, "rules_fingerprint": fingerprint,
-                              "evidence_level": "unavailable",
-                              "observable_capabilities": get_adapter_capabilities(asset.adapter).to_dict(),
-                              "adapter_error": safe_error}
-            finally:
-                release_session(asset.id, session_id)
-            run.result = {**run.result, "contrast_id": payload.contrast_id}
-            batch_size = 1 if asset.adapter == "deepseek" else max(1, get_settings().run_batch_size)
-            if index % batch_size == 0:
-                # Persist completed cases incrementally so a later timeout or
-                # process failure cannot erase already-finished evidence.
-                db.commit()
-        db.commit()
+        execute_run_rows(
+            db,
+            task_id=task_id,
+            agent_id=asset.id,
+            suite_id=suite.id,
+            contrast_id=payload.contrast_id,
+        )
     except Exception:
         db.rollback()
         raise
     return run_view(rows, suite)
+
+
+@router.get("/run-jobs/{task_id}")
+def get_run_job(task_id: str, db: Session = Depends(get_db)):
+    job = db.scalar(select(RunJob).where(RunJob.task_id == task_id))
+    if job is None:
+        raise DesktopError(404, "run_job_not_found", "异步运行任务不存在")
+    rows = task_rows(db, task_id)
+    suite = db.get(TestSuite, job.suite_id)
+    return {"job": job_view(job), "run": run_view(rows, suite)}
+
+
+@router.post("/run-jobs/process")
+def process_run_jobs(payload: ProcessJobsRequest | None = None, db: Session = Depends(get_db)):
+    limit = payload.limit if payload is not None else 1
+    results = process_due_jobs(db, limit=limit)
+    return {"processed": len(results), "results": results}
 
 
 @router.get("/runs/batch")
