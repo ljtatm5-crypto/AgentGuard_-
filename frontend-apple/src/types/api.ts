@@ -31,6 +31,24 @@ export interface AuthorizedScope {
   note: string
 }
 
+export interface AuthorizationRecord {
+  id: string
+  reference: string
+  owner: string
+  purpose: string
+  target_scope: 'self_hosted_dify' | 'self_hosted_fastgpt' | 'authorized_external'
+  host: string
+  port: number
+  agent_id: string | null
+  evidence: string
+  effective_from: string | null
+  expires_at: string | null
+  revoked_at: string | null
+  revoke_reason: string | null
+  created_at: string | null
+  active: boolean
+}
+
 /** Agent 资产对象 */
 export interface Agent {
   id: string

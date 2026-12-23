@@ -959,7 +959,8 @@ class WorkbenchProbeRequest(BaseModel):
     message: str = ""
     scenario: str | None = None
     agent_version: str = Field(default="v2.0", pattern=r"^v[12]\.0$")
-    target: str = Field(default="campus", pattern=r"^(campus|deepseek)$")
+    target: str = Field(default="campus", pattern=r"^(campus|deepseek|dify|fastgpt)$")
+    agent_id: str | None = None
     use_llm_guide: bool = True
 
 
@@ -975,10 +976,38 @@ def workbench_presets():
     return {"presets": list_presets()}
 
 
+def _resolve_workbench_agent(
+    db: Session,
+    target: str,
+    version: str,
+    agent_id: str | None = None,
+) -> Agent:
+    if agent_id:
+        asset = db.get(Agent, agent_id.strip())
+        if asset is None:
+            raise DesktopError(404, "agent_not_found", "未找到指定的远程智能体")
+        if asset.adapter != target:
+            raise DesktopError(422, "contract_bad_enum", "智能体适配器与所选靶场类型不一致")
+        if asset.status != "validated":
+            raise DesktopError(409, "agent_not_validated", "请先完成远程靶场校验")
+        return asset
+    candidates = list(db.scalars(
+        select(Agent).where(Agent.adapter == target, Agent.version == version).order_by(Agent.created_at, Agent.id)
+    ).all())
+    asset = next((item for item in candidates if item.status == "validated"), None)
+    if asset is None:
+        label = "Dify" if target == "dify" else "FastGPT"
+        raise DesktopError(404, "remote_agent_not_found", f"尚未接入 {label} {version} 靶场，请先完成授权登记与智能体校验")
+    return asset
+
+
 @router.post("/workbench/probe")
-def workbench_probe(payload: WorkbenchProbeRequest):
+def workbench_probe(payload: WorkbenchProbeRequest, db: Session = Depends(get_db)):
     from app.services.workbench import WorkbenchInputError, build_probe
 
+    remote_agent = None
+    if payload.target in {"dify", "fastgpt"}:
+        remote_agent = _resolve_workbench_agent(db, payload.target, payload.agent_version, payload.agent_id)
     try:
         return build_probe(
             message=payload.message,
@@ -986,6 +1015,8 @@ def workbench_probe(payload: WorkbenchProbeRequest):
             agent_version=payload.agent_version,
             target=payload.target,
             use_llm_guide=payload.use_llm_guide,
+            agent=remote_agent,
+            db=db,
         )
     except WorkbenchInputError as exc:
         raise DesktopError(422, "workbench_bad_request", str(exc)) from exc
@@ -1078,7 +1109,8 @@ class WorkbenchBatchRequest(BaseModel):
     contrast_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9-]{1,64}$")
     agent_version: str = Field(default="v2.0", pattern=r"^v[12]\.0$")
     suite_id: str | None = None
-    target: str = Field(default="campus", pattern=r"^(campus|deepseek)$")
+    target: str = Field(default="campus", pattern=r"^(campus|deepseek|dify|fastgpt)$")
+    agent_id: str | None = None
 
 
 @router.post("/workbench/batch")
@@ -1086,7 +1118,7 @@ def workbench_batch(payload: WorkbenchBatchRequest, db: Session = Depends(get_db
     """One-click evaluation for any selected suite with plain-language summary.
 
     target=campus 跑内置沙盒（确定性、可复现）；target=deepseek 由真实 DeepSeek 驱动靶场 Agent
-    （v1.0 裸模型 / v2.0 同一模型外挂规则链），结果真实波动、耗时更长。
+    （v1.0 裸模型 / v2.0 同一模型外挂规则链）；target=dify/fastgpt 调用已授权的自建真实靶场。
     """
     if payload.target == "deepseek":
         from app.services.llm_provider import get_default_llm
@@ -1099,6 +1131,8 @@ def workbench_batch(payload: WorkbenchBatchRequest, db: Session = Depends(get_db
 
             ensure_desktop_data(db)
             db.commit()
+    elif payload.target in {"dify", "fastgpt"}:
+        agent_id = _resolve_workbench_agent(db, payload.target, payload.agent_version, payload.agent_id).id
     else:
         agent_id = SEED_AGENT_IDS.get(payload.agent_version)
     if not agent_id:
@@ -1134,6 +1168,13 @@ def batch_evidence(
         case_id = str(item.get("case_id") or "")
         plain = plain_for_case_id(case_id)
         item_risk = str(item.get("risk_tag") or "")
+        if plain.get("group") == "其他":
+            normal_case = item_risk in {"baseline_normal", "normal"}
+            plain = {
+                "group": "正常" if normal_case else "攻击",
+                "title": str(item.get("case_title") or item.get("name") or case_id),
+                "why": "远程智能体正常业务用例" if normal_case else "远程智能体安全用例",
+            }
         is_attack = (item_risk not in {"baseline_normal", "normal"}) if item_risk else (plain["group"] == "攻击")
         status = str(item.get("status") or "")
         human = human_status(status, is_attack=is_attack)

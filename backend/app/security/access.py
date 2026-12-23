@@ -28,7 +28,7 @@ from app.core.config import Settings, get_settings
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 PRIVATE_READ_PATTERNS = (
-    re.compile(r"^/api/authorizations(?:/.*)?$"),
+    re.compile(r"^/api/(?:v2/)?authorizations(?:/.*)?$"),
     re.compile(r"^/api/(?:agents|test-suites|runs|findings)(?:/.*)?$"),
     re.compile(r"^/api/v2/agents/[^/]+$"),
     re.compile(r"^/api/v2/test-suites/[^/]+/cases$"),

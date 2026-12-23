@@ -8,7 +8,11 @@ export const runTarget = (r: TestRun) => (
 )
 export const runTargetName = (r: TestRun) => {
   const target = runTarget(r)
-  return target === 'deepseek' ? 'DeepSeek 真实模型' : target === 'campus' ? '校园沙盒' : target
+  if (target === 'deepseek') return 'DeepSeek 真实模型'
+  if (target === 'campus') return '校园沙盒'
+  if (target === 'dify') return 'Dify 自建靶场'
+  if (target === 'fastgpt') return 'FastGPT 自建靶场'
+  return target
 }
 
 export function isVulnerableVersion(version: string): boolean {

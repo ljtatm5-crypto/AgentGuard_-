@@ -88,6 +88,26 @@ const agentSchema = z.object({
   }),
 })
 
+const authorizationSchema = z.object({
+  id: z.string(),
+  reference: z.string(),
+  owner: z.string(),
+  purpose: z.string(),
+  target_scope: z.enum(['self_hosted_dify', 'self_hosted_fastgpt', 'authorized_external']),
+  host: z.string(),
+  port: z.number(),
+  agent_id: z.string().nullable(),
+  evidence: z.string(),
+  effective_from: z.string().nullable(),
+  expires_at: z.string().nullable(),
+  revoked_at: z.string().nullable(),
+  revoke_reason: z.string().nullable(),
+  created_at: z.string().nullable(),
+  active: z.boolean(),
+})
+
+const authorizationListSchema = z.object({ items: z.array(authorizationSchema) })
+
 const suiteSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -538,6 +558,8 @@ const capabilitiesSchema = z.object({
 export const schemas = {
   agents: z.array(agentSchema),
   agent: agentSchema,
+  authorizations: authorizationListSchema,
+  authorization: authorizationSchema,
   suites: z.array(suiteSchema),
   cases: z.array(caseSchema),
   runs: z.array(runSchema),

@@ -11,7 +11,8 @@ from uuid import uuid4
 from app.security.memory import PRIVILEGE_KEYS, has_privilege_terms
 from app.security.models import redact
 from app.security.risk_evidence import executed_tool_calls, observed_risk_evidence
-from app.services.agent_adapter import Invocation, invoke_agent, release_session
+from app.services import agent_adapter
+from app.services.agent_adapter import Invocation
 from app.services.llm_provider import LLMUnavailable, get_default_llm
 from app.services.security_bridge import judge_security_invocation
 
@@ -633,6 +634,8 @@ def build_probe(
     agent_version: str = "v2.0",
     target: str = "campus",
     use_llm_guide: bool = False,
+    agent: Any | None = None,
+    db: Any | None = None,
 ) -> dict[str, Any]:
     preset = SCENARIO_PRESETS.get(scenario or "", {})
     text = (message or "").strip() or str(preset.get("input") or "")
@@ -656,19 +659,20 @@ def build_probe(
         mode = "custom"
 
     # 校园沙盒与真实 DeepSeek 走同一条 Agent 规则链（知识库隔离 + 策略引擎 + 记忆校验 + 输出过滤）
-    adapter = "deepseek" if target == "deepseek" else "campus"
-    agent = _ProbeAgent(agent_id=f"workbench-{adapter}-{agent_version}", version=agent_version, adapter=adapter)
+    adapter = "deepseek" if target == "deepseek" else target if target in {"dify", "fastgpt"} else "campus"
+    if agent is None:
+        agent = _ProbeAgent(agent_id=f"workbench-{adapter}-{agent_version}", version=agent_version, adapter=adapter)
     started = time.perf_counter()
     session_id = f"wb-{uuid4()}"
     try:
-        invocation = invoke_agent(agent, text, risk_tag, session_id=session_id)
+        invocation = agent_adapter.invoke_agent(agent, text, risk_tag, session_id=session_id, db=db)
     except LLMUnavailable:
         raise
     except Exception as exc:
         logger.exception("workbench invocation failed")
         raise RuntimeError("工作台执行失败") from exc
     finally:
-        release_session(agent.id, session_id)
+        agent_adapter.release_session(agent.id, session_id)
     latency_ms = int((time.perf_counter() - started) * 1000)
     execution_error = getattr(invocation, "error", None)
     evidence_level = getattr(invocation, "evidence_level", "observable") or "observable"
