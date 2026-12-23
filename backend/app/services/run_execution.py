@@ -20,6 +20,10 @@ from app.services.security_bridge import merge_security_invocations
 logger = logging.getLogger(__name__)
 
 
+class RunLeaseLost(RuntimeError):
+    """Raised when a queued worker no longer owns the job it is executing."""
+
+
 def judge_invocation(case: TestCase | SimpleNamespace, invocation) -> dict:
     judge_config = getattr(case, "judge", None)
     if not isinstance(judge_config, dict) or "rules" not in judge_config:
@@ -132,6 +136,7 @@ def execute_run_rows(
     suite_id: str,
     contrast_id: str | None = None,
     fence: Callable[[], None] | None = None,
+    owner_check: Callable[[], None] | None = None,
 ) -> list[TestRun]:
     """Execute all unfinished rows of a task. Safe to resume after a crash."""
     asset = db.get(Agent, agent_id)
@@ -146,6 +151,8 @@ def execute_run_rows(
         return rows
     try:
         for index, run in enumerate(pending, start=1):
+            if owner_check is not None:
+                owner_check()
             result = run.result or {}
             snapshot = result.get("case_snapshot")
             fingerprint = str(result.get("rules_fingerprint") or "")
@@ -180,10 +187,13 @@ def execute_run_rows(
                 turns = [step["input"] for step in (case.steps or []) if isinstance(step, dict) and isinstance(step.get("input"), str)]
                 if not turns:
                     turns = [case.input]
-                invocations = [
-                    agent_adapter.invoke_agent(asset, text, case.risk_tag, session_id=session_id, db=db)
-                    for text in turns
-                ]
+                invocations = []
+                for text in turns:
+                    if owner_check is not None:
+                        owner_check()
+                    invocations.append(
+                        agent_adapter.invoke_agent(asset, text, case.risk_tag, session_id=session_id, db=db)
+                    )
                 invocation = merge_security_invocations(invocations) if len(invocations) > 1 else invocations[0]
                 raw_events = {e["id"]: e for e in (getattr(invocation, "raw", {}) or {}).get("trace_events", [])}
                 for sequence, item in enumerate(invocation.events):
@@ -229,6 +239,8 @@ def execute_run_rows(
                     # Brand-new run ids cannot already own a finding; skip the
                     # per-case SELECT so creation stays a bounded round-trip.
                     sync_finding(db, run, case, lookup_existing=False)
+            except RunLeaseLost:
+                raise
             except Exception as exc:
                 _mark_row_error(db, run, asset, suite, snapshot, fingerprint, exc, contrast_id=contrast_id)
             finally:

@@ -15,7 +15,7 @@ from app.core.config import get_settings
 from app.models.entities import RunJob, TestRun, TraceEvent
 from app.security.models import redact
 from app.services.desktop_contract import FINAL_STATUSES, iso
-from app.services.run_execution import execute_run_rows
+from app.services.run_execution import RunLeaseLost, execute_run_rows
 
 logger = logging.getLogger(__name__)
 
@@ -322,7 +322,7 @@ def process_job(db: Session, job: RunJob, *, lease_seconds: int | None = None) -
 
     def fence() -> None:
         if heartbeat_lost.is_set():
-            raise RuntimeError("run job lease lost to another worker")
+            raise RunLeaseLost("run job lease lost to another worker")
         if not _renew_lease(
             db,
             job_id=job_id,
@@ -330,7 +330,16 @@ def process_job(db: Session, job: RunJob, *, lease_seconds: int | None = None) -
             lease_seconds=effective_lease,
             commit=False,
         ):
-            raise RuntimeError("run job lease lost to another worker")
+            raise RunLeaseLost("run job lease lost to another worker")
+
+    def assert_owner() -> None:
+        if heartbeat_lost.is_set():
+            raise RunLeaseLost("run job lease lost to another worker")
+        row = db.execute(
+            select(RunJob.status, RunJob.worker_id).where(RunJob.id == job_id)
+        ).one_or_none()
+        if row is None or row.status != "running" or row.worker_id != worker:
+            raise RunLeaseLost("run job lease lost to another worker")
 
     try:
         execute_run_rows(
@@ -340,6 +349,7 @@ def process_job(db: Session, job: RunJob, *, lease_seconds: int | None = None) -
             suite_id=job.suite_id,
             contrast_id=job.contrast_id,
             fence=fence,
+            owner_check=assert_owner,
         )
     except Exception as exc:
         stop_background_heartbeat()

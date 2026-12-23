@@ -4,7 +4,7 @@
   "evidence_level": "contract_only",
   "model_experiment": false,
   "full_backend_suite": {
-    "collected": 190,
+    "collected": 191,
     "status": "PASS",
     "command": "cd backend && uv run pytest -q"
   },
