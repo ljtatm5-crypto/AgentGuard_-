@@ -45,7 +45,7 @@ def collect(
         agent = next(item for item in agent_rows if item["version"] == version)
         response = post(
             "/api/v2/runs",
-            json={"agent_id": agent["id"], "suite_id": suite_id},
+            json={"agent_id": agent["id"], "suite_id": suite_id, "async_mode": False},
         )
         response.raise_for_status()
         run = response.json()

@@ -329,7 +329,7 @@ export const api = {
   /* ---------------- 执行任务（A 提供） ---------------- */
   listRuns: (opts?: { fresh?: boolean }) =>
     request<TestRun[]>('/runs', schemas.runs, undefined, { bypassCache: opts?.fresh }),
-  createRun: (payload: { agent_id: string; suite_id: string; contrast_id?: string }) =>
+  createRun: (payload: { agent_id: string; suite_id: string; contrast_id?: string; async_mode?: boolean }) =>
     request<TestRun>('/runs', schemas.run, {
       method: 'POST',
       body: JSON.stringify(payload),

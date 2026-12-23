@@ -108,6 +108,54 @@
   min-width: 0;
 }
 
+.runs-async-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 10px;
+  color: #475569;
+  background: rgba(255, 255, 255, 0.72);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.runs-async-toggle small {
+  color: #6e7f95;
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
+.runs-async-toggle strong {
+  max-width: 100%;
+  overflow: hidden;
+  color: #1e314a;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runs-async-toggle.is-on {
+  border-color: rgba(22, 163, 74, 0.22);
+  background: rgba(235, 248, 242, 0.9);
+}
+
+.runs-async-toggle.is-on strong {
+  color: #16764c;
+}
+
+.runs-async-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .runs-dock-item .glass-select-dock .glass-select-trigger {
   border: 1px solid rgba(15, 23, 42, 0.08);
   background: rgba(248, 250, 252, 0.85);
@@ -2345,7 +2393,7 @@
 
   .app .runs-control-dock {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1.05fr) 1px minmax(0, 1.15fr);
+    grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1.02fr) 1px minmax(0, 1.08fr) 1px minmax(0, 0.9fr);
     align-items: center;
     gap: 4px;
     padding: 8px;
@@ -2408,6 +2456,30 @@
   .app .runs-dock-item .glass-select-dock .glass-select-trigger:focus-visible {
     border-color: rgba(0, 122, 255, 0.38);
     background: #ffffff;
+  }
+
+  .app .runs-async-toggle {
+    padding: 6px 10px;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .app .runs-async-toggle:hover:not(:disabled) {
+    border-color: rgba(15, 23, 42, 0.055);
+    background: rgba(255, 255, 255, 0.78);
+  }
+
+  .app .runs-async-toggle.is-on {
+    border-color: rgba(22, 163, 74, 0.18);
+    background: rgba(235, 248, 242, 0.86);
+  }
+
+  .app .runs-async-toggle small {
+    font-size: 12px;
+  }
+
+  .app .runs-async-toggle strong {
+    font-size: 13.5px;
   }
 
   .app .runs-dock-divider {
