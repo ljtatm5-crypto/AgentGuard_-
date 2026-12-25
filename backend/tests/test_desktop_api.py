@@ -18,7 +18,7 @@ from app.api.metrics import router as metrics_router
 from app.core.config import Settings, get_settings
 from app.db.session import Base, get_db
 from app.security.access import SlidingWindowRateLimiter, WriteAccessMiddleware
-from app.models.entities import Agent as AgentRecord, Finding, TraceEvent, TestCase as CaseRecord, TestRun as RunRecord, TestSuite as SuiteRecord
+from app.models.entities import Agent as AgentRecord, Finding, RunJob, TraceEvent, TestCase as CaseRecord, TestRun as RunRecord, TestSuite as SuiteRecord
 from app.services.agent_adapter import reset_runtime
 from app.services.desktop_contract import ALL_SEED_AGENT_IDS, DEEPSEEK_AGENT_IDS, SEED_AGENT_IDS, SEED_SUITE_ID, ensure_desktop_data
 
@@ -241,6 +241,62 @@ def test_real_execution_aggregate_evidence_rejudge_and_paired_metrics(desktop):
     assert metrics["risk_detection_rate"] == expected_recall
     assert metrics["attack_success_rate_before"] > metrics["attack_success_rate_after"]
     assert set(metrics["computed_from_run_ids"]) == {before["id"], after["id"]}
+
+
+def test_delete_completed_run_with_children_obeys_foreign_keys_under_autoflush_disabled():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _enable_foreign_keys(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine, autoflush=False, expire_on_commit=False) as db:
+            ensure_desktop_data(db)
+            db.commit()
+            with TestClient(build_desktop_app(db)) as client:
+                created = client.post(
+                    "/api/v2/runs",
+                    json={"agent_id": SEED_AGENT_IDS["v1.0"], "suite_id": SEED_SUITE_ID},
+                )
+                assert created.status_code == 200, created.text
+                task_id = created.json()["task_id"]
+                rows = db.scalars(select(RunRecord).where(RunRecord.task_id == task_id)).all()
+                run_ids = [row.id for row in rows]
+                assert len(rows) == 20
+                assert db.scalar(
+                    select(func.count()).select_from(TraceEvent).where(TraceEvent.run_id.in_(run_ids))
+                ) > 0
+                assert db.scalar(
+                    select(func.count()).select_from(Finding).where(Finding.run_id.in_(run_ids))
+                ) > 0
+                db.add(RunJob(
+                    task_id=task_id,
+                    agent_id=SEED_AGENT_IDS["v1.0"],
+                    suite_id=SEED_SUITE_ID,
+                    status="completed",
+                    attempts=1,
+                    max_attempts=3,
+                ))
+                db.commit()
+
+                deleted = client.delete(f"/api/v2/runs/{task_id}")
+                assert deleted.status_code == 200, deleted.text
+                assert deleted.json() == {"deleted": True, "id": task_id}
+                db.expire_all()
+                assert db.scalars(select(RunRecord).where(RunRecord.task_id == task_id)).all() == []
+                assert db.scalars(select(TraceEvent).where(TraceEvent.run_id.in_(run_ids))).all() == []
+                assert db.scalars(select(Finding).where(Finding.run_id.in_(run_ids))).all() == []
+                assert db.scalar(select(RunJob).where(RunJob.task_id == task_id)) is None
+    finally:
+        engine.dispose()
 
 
 def test_run_batches_persist_completed_cases_before_later_failure(desktop, monkeypatch):
