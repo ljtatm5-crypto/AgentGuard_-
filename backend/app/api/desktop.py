@@ -19,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -805,12 +805,14 @@ def review_risk(task_id: str, payload: RiskReview, db: Session = Depends(get_db)
 def delete_run(task_id: str, db: Session = Depends(get_db)):
     rows = task_rows(db, task_id)
     run_ids = [r.id for r in rows]
-    for ev in db.scalars(select(TraceEvent).where(TraceEvent.run_id.in_(run_ids))).all():
-        db.delete(ev)
-    for finding in db.scalars(select(Finding).where(Finding.run_id.in_(run_ids))).all():
-        db.delete(finding)
-    for row in rows:
-        db.delete(row)
+    task_ids = sorted({r.task_id for r in rows})
+    # Execute dependent deletes first: SessionLocal disables autoflush and
+    # PostgreSQL enforces foreign keys, so ORM unit-of-work ordering cannot be
+    # relied on to delete test_runs after its trace_events and findings.
+    db.execute(delete(TraceEvent).where(TraceEvent.run_id.in_(run_ids)))
+    db.execute(delete(Finding).where(Finding.run_id.in_(run_ids)))
+    db.execute(delete(RunJob).where(RunJob.task_id.in_(task_ids)))
+    db.execute(delete(TestRun).where(TestRun.id.in_(run_ids)))
     db.commit()
     return {"deleted": True, "id": task_id}
 
